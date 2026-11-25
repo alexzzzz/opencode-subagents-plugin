@@ -56,7 +56,7 @@ The V2 docs are the source of truth. Source links explain exact behavior where t
 | Saved approvals | `GET /api/permission/saved`; TUI `context.data.project.permission.*` | Documented | Project-scoped and mutable at runtime; not part of the global profile definition | Optional separate read-only section; never write them as profile permissions |
 | Custom JSX dialog | `context.ui.dialog.set({size, centered})`, `show(render, onClose?)`, `clear()`; `alert`, `confirm`, `prompt`, `select` | Documented | Built-ins cover one value at a time; there is no declarative multi-field form or automatic tab/focus order | Use one custom Solid/OpenTUI dialog with explicit state and focus handling |
 | Form controls | JSX with OpenTUI/Solid; official `input` and `textarea` usage; peers `@opentui/core`, `@opentui/solid`, `solid-js` | Documented extension model; low-level controls are OpenTUI API | Host form components are not plugin API; no stable field validation/layout abstraction | Compose accessible labels, multiline prompt, selectors, and an ordered-rule list directly; prototype focus in issue #7 |
-| Command launch and keymap | `context.keymap.layer` with named command, `bind`, `palette`, `slash`; `mode`, `priority`, `target`, `enabled`; `cli.json` `keybinds.<command>` | Documented | Plugin layer lifecycle and reactive factory rules apply; user binding can override a plugin's `bind`; dialog mode is host-owned | Give the command a stable prefixed ID and expose it in palette/slash; use a dialog-local layer for edit actions |
+| Command launch and keymap | `context.keymap.layer` with named command, `bind`, `palette`, `slash`; `mode`, `priority`, `target`, `enabled` | Documented plugin API; custom `cli.json` override is not supported in V2.4.1 | Plugin layer lifecycle and reactive factory rules apply; the `cli.json` override schema contains only built-in command IDs, so an arbitrary plugin ID is not a persistent override | Give the command a stable prefixed ID for palette/slash and dispatch; supply its default `bind` in the plugin layer or expose plugin options; use a dialog-local layer for edit actions |
 | Errors and feedback | `context.ui.toast.show({title, message, variant, duration})`; `ui.dialog.alert/confirm`; typed client/RPC errors | Documented | Toast is transient; client error payloads and transport failures need normalization; no global field-error store | Inline field errors for validation; toast for save result; blocking alert for unrecoverable write/conflict errors |
 | Typed TUI-to-server operation | `Rpc.define`, `ctx.rpc.register`, `context.client.rpc(Acme)`; `POST /api/rpc/{rpcID}/{method}` | Documented | Requires server plugin to be loaded; RPC is live-only for events; importing a definition does not register it | Export `./rpc`; return structured save/validation/conflict results; refresh catalogs through normal host APIs |
 
@@ -229,11 +229,11 @@ The public docs explicitly warn that host renderables are not plugin API. Do not
 
 ### Keymaps
 
-Register one stable, plugin-prefixed command ID, for example `subagent-manager.open`, with `palette: true`, a slash command, and an optional default `bind`. Users can override that ID in `cli.json` keybinds.
+Register one stable, plugin-prefixed command ID, for example `subagent-manager.open`, with `palette: true`, a slash command, and an optional default `bind`.
 
 Use a dialog-local `context.keymap.layer` for Save, Cancel, rule movement, and field navigation. Scope it with `target` when a control owns focus, choose priorities deliberately, and return `false` from a command when lower-priority dispatch should continue. Do not bind `ctrl+n` or `ctrl+p` inside built-in select dialogs; the host reserves them for navigation.
 
-A plugin cannot declare arbitrary new `cli.json` keybind schema entries in advance. The stable command ID is the integration point; the plugin layer supplies the command and optional inline binding.
+Do not document `keybinds.subagent-manager.open` as a supported user override. In V2.4.1 the `cli.json` keybind schema is generated from the built-in `Definitions` map, and the parser rejects unknown command IDs. A plugin can provide its own default `bind`, expose configurable plugin options, and register additional keymap layers, but it cannot add a new persistent `cli.json` keybind entry. The stable command ID remains useful for palette/slash discovery and programmatic dispatch.
 
 ### Feedback
 
@@ -244,6 +244,7 @@ Sources:
 - [Custom dialogs and toasts](https://opencode.ai/docs/build/plugins/cli#dialogs-and-toasts)
 - [Keymap layers](https://opencode.ai/docs/build/plugins/cli#commands-and-keymaps)
 - [CLI keybind reference](https://opencode.ai/docs/cli/keybinds)
+- [V2.4.1 keybind override schema and unknown-ID rejection (source-only)](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/tui/src/config/keybind.ts)
 - [TUI plugin context types](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/plugin/src/tui/context.ts)
 - [Host dialog behavior (source-only)](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/tui/src/ui/dialog.tsx)
 - [OpenTUI prompt control example (source-only)](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/tui/src/ui/dialog-prompt.tsx)
@@ -287,6 +288,7 @@ Sources:
 - `PATCH /api/experimental/config` is both experimental and currently too narrow for agents.
 - `ctx.agent.transform()` is a documented plugin API, but using it as durable profile storage would depend on runtime replay order and would diverge from normal config semantics.
 - Host-internal dialog, focus, keymap, and form components are source-only. Only `@opencode/plugin/tui` context APIs and OpenTUI/Solid peers are supported extension points.
+- Persistent `cli.json` overrides are limited to built-in command IDs in V2.4.1. A plugin command can have a default `bind`, palette/slash entry, and local layers, but cannot add a new `keybinds.<plugin-id>` setting.
 - Permission evaluation hooks and managed policy can change runtime outcomes without changing the agent catalog. Any preview must carry that caveat.
 
 ## Decision-ready implementation boundary
