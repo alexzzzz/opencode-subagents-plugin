@@ -17,3 +17,5 @@
 **Effective agent**: The merged agent definition OpenCode uses after applying all configuration sources and permission rules.
 
 **Permission rule**: An ordered `action`, `resource`, and `allow`, `ask`, or `deny` effect. The last matching rule wins.
+
+**Configured permission rules**: The merged ordered rules exposed by OpenCode for an agent. They approximate effective rights but exclude runtime approvals, plugin hooks, and managed policy.
