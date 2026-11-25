@@ -1,0 +1,1091 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subagent Manager — throwaway dialog prototype</title>
+<style>
+  :root {
+    --bg: #080a0e;
+    --term: #0d1117;
+    --panel: #121722;
+    --panel-2: #171e2b;
+    --line: #283244;
+    --line-soft: #1e2736;
+    --text: #d8dee9;
+    --muted: #8994a8;
+    --faint: #5c6678;
+    --accent: #7aa2f7;
+    --green: #9ece6a;
+    --yellow: #e0af68;
+    --red: #f7768e;
+    --cyan: #7dcfff;
+    --purple: #bb9af7;
+    --mono: "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    padding: 24px 18px 92px;
+    background:
+      radial-gradient(circle at 50% -20%, rgba(122,162,247,.12), transparent 36rem),
+      linear-gradient(180deg, #0a0d12, var(--bg));
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  button, input, textarea, select { font: inherit; }
+  button {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 6px 10px;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .42; cursor: not-allowed; }
+  input, textarea, select {
+    width: 100%;
+    color: var(--text);
+    background: #0a0e15;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 7px 9px;
+    outline: none;
+  }
+  input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+  textarea { resize: vertical; min-height: 112px; }
+  ::selection { background: rgba(122,162,247,.28); }
+
+  .prototype-header {
+    max-width: 1180px;
+    margin: 0 auto 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px 16px;
+  }
+  .prototype-tag {
+    color: #16110a;
+    background: var(--yellow);
+    border-radius: 3px;
+    padding: 2px 6px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: .08em;
+  }
+  .prototype-question { color: var(--muted); }
+  .prototype-state {
+    margin-left: auto;
+    color: var(--faint);
+    font-size: 11px;
+  }
+  .term {
+    max-width: 1180px;
+    margin: 0 auto;
+    background: var(--term);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    box-shadow: 0 20px 60px rgba(0,0,0,.42);
+    overflow: hidden;
+  }
+  .term-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    background: #10151e;
+    border-bottom: 1px solid var(--line);
+  }
+  .term-dots { display: flex; gap: 5px; }
+  .term-dot { width: 7px; height: 7px; border-radius: 50%; background: #3a4354; }
+  .term-dot:nth-child(1) { background: #f7768e; }
+  .term-dot:nth-child(2) { background: #e0af68; }
+  .term-dot:nth-child(3) { background: #9ece6a; }
+  .term-title { color: #eef2f8; font-weight: 700; }
+  .term-head .spacer { flex: 1; }
+  .target {
+    padding: 7px 12px;
+    color: var(--muted);
+    background: #0b1018;
+    border-bottom: 1px solid var(--line-soft);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+  .target strong { color: var(--cyan); font-weight: 600; }
+  .statusbar {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 7px 12px;
+    border-top: 1px solid var(--line);
+    background: #0b1018;
+    color: var(--faint);
+    font-size: 11px;
+    min-height: 32px;
+    overflow-wrap: anywhere;
+  }
+  .statusbar .grow { flex: 1; }
+  .statusbar .key { color: var(--muted); }
+  .statusbar .ok { color: var(--green); }
+  .statusbar .warn { color: var(--yellow); }
+  .statusbar .err { color: var(--red); }
+
+  .badge {
+    display: inline-block;
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    color: var(--muted);
+    font-size: 9px;
+    line-height: 1.5;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .badge.custom { color: var(--green); border-color: #2d4630; }
+  .badge.builtin { color: var(--purple); border-color: #3d3152; }
+  .badge.override { color: var(--yellow); border-color: #514327; }
+  .badge.readonly { color: var(--red); border-color: #512b36; }
+  .badge.saved { color: var(--green); border-color: #2d4630; }
+
+  .split { display: grid; grid-template-columns: 292px minmax(0, 1fr); min-height: 610px; }
+  .list-pane { border-right: 1px solid var(--line); background: #0b1018; }
+  .pane-title {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 11px;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line-soft);
+    font-size: 10px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+  }
+  .agent-row {
+    padding: 9px 11px;
+    border-left: 2px solid transparent;
+    border-bottom: 1px solid var(--line-soft);
+    cursor: pointer;
+  }
+  .agent-row:hover { background: #111827; }
+  .agent-row.selected { background: #172133; border-left-color: var(--accent); }
+  .agent-row .line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .agent-row .id { color: #edf2fa; font-weight: 700; }
+  .agent-row .desc { margin-top: 3px; color: var(--muted); font-size: 11px; }
+  .agent-row .meta { margin-top: 4px; color: var(--faint); font-size: 10px; }
+  .editor-pane { min-width: 0; padding: 18px 20px 14px; }
+  .empty {
+    display: grid; place-items: center; min-height: 420px;
+    color: var(--faint); text-align: center; padding: 24px;
+  }
+  .empty strong { display: block; color: var(--muted); margin-bottom: 5px; }
+
+  .editor-head { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 14px; }
+  .editor-head h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
+  .editor-head .sub { color: var(--muted); font-size: 11px; }
+  .editor-head .grow { flex: 1; }
+  .banner {
+    padding: 8px 10px;
+    margin: 0 0 13px;
+    border: 1px solid #4d3c26;
+    background: #1d1810;
+    color: var(--yellow);
+    border-radius: 4px;
+    font-size: 11px;
+  }
+  .banner.error { border-color: #512b36; background: #1d1116; color: var(--red); }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .field.full { grid-column: 1 / -1; }
+  .field label { color: var(--muted); font-size: 10px; letter-spacing: .07em; text-transform: uppercase; }
+  .field .hint { color: var(--faint); font-size: 10px; }
+  .field .error { color: var(--red); font-size: 10px; }
+  .model-line { display: flex; gap: 8px; align-items: center; }
+  .model-line .model-name { flex: 1; min-width: 0; }
+  .perm-summary {
+    display: flex; align-items: center; gap: 10px; justify-content: space-between;
+    padding: 10px 11px;
+    border: 1px solid var(--line);
+    background: #0c111a;
+    border-radius: 4px;
+  }
+  .perm-summary .count { color: var(--text); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .actions .grow { flex: 1; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #07101e; font-weight: 800; }
+  .btn-primary:hover:not(:disabled) { color: #07101e; background: #94b6ff; }
+  .btn-danger { color: var(--red); border-color: #4a2b35; }
+  .btn-quiet { border-color: transparent; background: transparent; color: var(--muted); }
+  .save-state { margin-top: 10px; color: var(--muted); font-size: 11px; }
+  .save-state .ok { color: var(--green); }
+  .save-state .warn { color: var(--yellow); }
+
+  .wizard-shell { min-height: 610px; display: flex; flex-direction: column; }
+  .wizard-head { padding: 14px 18px 12px; border-bottom: 1px solid var(--line-soft); }
+  .wizard-head h2 { margin: 0 0 4px; font-size: 17px; }
+  .wizard-head .sub { color: var(--muted); font-size: 11px; }
+  .steps { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+  .step {
+    padding: 4px 7px; border: 1px solid var(--line); border-radius: 3px;
+    color: var(--faint); font-size: 10px; letter-spacing: .04em; text-transform: uppercase;
+  }
+  .step.active { color: var(--accent); border-color: var(--accent); background: #111b2c; }
+  .step.done { color: var(--green); border-color: #2d4630; }
+  .wizard-body { flex: 1; padding: 18px; }
+  .wizard-body h3 { margin: 0 0 4px; font-size: 14px; }
+  .wizard-body .lead { margin: 0 0 14px; color: var(--muted); font-size: 11px; }
+  .wizard-footer { display: flex; gap: 8px; align-items: center; padding: 10px 18px; border-top: 1px solid var(--line); background: #0b1018; }
+  .wizard-footer .grow { flex: 1; }
+  .wizard-agent {
+    display: flex; gap: 12px; justify-content: space-between;
+    padding: 11px 12px; border: 1px solid var(--line-soft); border-radius: 4px;
+    background: #0c111a; cursor: pointer;
+  }
+  .wizard-agent + .wizard-agent { margin-top: 7px; }
+  .wizard-agent:hover { border-color: #3b4c66; }
+  .wizard-agent.selected { border-color: var(--accent); background: #111b2c; }
+  .wizard-agent h3 { margin: 0 0 2px; font-size: 13px; }
+  .wizard-agent p { margin: 0; color: var(--muted); font-size: 11px; }
+  .wizard-agent .side { text-align: right; color: var(--faint); font-size: 10px; white-space: nowrap; }
+  .wizard-list { padding: 14px 18px 18px; }
+  .wizard-list-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .wizard-list-head h2 { margin: 0; font-size: 16px; }
+  .wizard-list-head .sub { color: var(--muted); font-size: 11px; }
+  .review-grid { display: grid; grid-template-columns: 130px 1fr; gap: 7px 12px; }
+  .review-grid dt { color: var(--muted); }
+  .review-grid dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+
+  .table-wrap { min-height: 610px; }
+  .table-head { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line-soft); }
+  .table-head h2 { margin: 0; font-size: 16px; }
+  .table-head .sub { color: var(--muted); font-size: 11px; }
+  .table-head .grow { flex: 1; }
+  table { width: 100%; border-collapse: collapse; }
+  th {
+    text-align: left; color: var(--faint); font-size: 10px; font-weight: 600;
+    letter-spacing: .07em; text-transform: uppercase;
+    padding: 8px 12px; border-bottom: 1px solid var(--line);
+  }
+  td { padding: 9px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  tr.agent-tr { cursor: pointer; }
+  tr.agent-tr:hover td { background: #111827; }
+  tr.agent-tr.selected td { background: #172133; }
+  tr.agent-tr td:first-child { border-left: 2px solid transparent; }
+  tr.agent-tr.selected td:first-child { border-left-color: var(--accent); }
+  td .id { color: #edf2fa; font-weight: 700; }
+  td .desc { color: var(--muted); font-size: 10px; margin-top: 2px; }
+  .tabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); background: #0b1018; }
+  .tab {
+    border: 1px solid transparent; border-bottom: 0; border-radius: 4px 4px 0 0;
+    background: transparent; color: var(--muted); padding: 6px 10px; font-size: 11px;
+  }
+  .tab.active { color: var(--text); background: var(--panel); border-color: var(--line); }
+  .tab:hover { color: var(--text); }
+  .tabs .grow { flex: 1; }
+  .tab-body { padding: 18px; min-height: 510px; }
+  .tab-footer { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); background: #0b1018; }
+  .tab-footer .grow { flex: 1; }
+
+  .rules-panel { display: flex; flex-direction: column; gap: 8px; }
+  .rules-head { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+  .rules-head h3 { margin: 0; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .rule-row {
+    display: grid; grid-template-columns: 22px minmax(84px,.7fr) minmax(120px,1.4fr) 86px 62px;
+    gap: 6px; align-items: center;
+    padding: 5px; border: 1px solid var(--line-soft); border-radius: 4px;
+    background: #0c111a;
+  }
+  .rule-row.selected { border-color: #3c5378; background: #101827; }
+  .rule-index { color: var(--faint); text-align: right; font-size: 10px; }
+  .rule-row input, .rule-row select { padding: 5px 6px; font-size: 11px; }
+  .rule-actions { display: flex; gap: 3px; }
+  .rule-actions button { padding: 3px 5px; font-size: 10px; line-height: 1; }
+  .rule-composer {
+    display: grid; grid-template-columns: minmax(84px,.7fr) minmax(120px,1.4fr) 86px 54px;
+    gap: 6px; align-items: center; padding: 7px 5px 5px 28px;
+    border-top: 1px dashed var(--line);
+  }
+  .rule-composer input, .rule-composer select { padding: 5px 6px; font-size: 11px; }
+  .rule-error { color: var(--red); font-size: 10px; padding-left: 28px; min-height: 13px; }
+  .effective-panel {
+    border: 1px solid var(--line-soft); border-radius: 4px; background: #0b1018;
+    padding: 10px; min-width: 0;
+  }
+  .effective-panel h3 { margin: 0 0 3px; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .effective-panel .note { margin: 0 0 9px; color: var(--faint); font-size: 10px; }
+  .effective-rule { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--line-soft); font-size: 10px; }
+  .effective-rule:last-child { border-bottom: 0; }
+  .effect { display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 9px; text-transform: uppercase; letter-spacing: .05em; }
+  .effect.allow { color: var(--green); background: #122016; }
+  .effect.ask { color: var(--yellow); background: #201a10; }
+  .effect.deny { color: var(--red); background: #201116; }
+  .perm-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(260px, .85fr); gap: 14px; }
+  .perm-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .perm-head h2 { margin: 0; font-size: 15px; }
+  .perm-head .grow { flex: 1; }
+
+  .overlay {
+    position: fixed; inset: 0; z-index: 50;
+    display: grid; place-items: center;
+    padding: 20px;
+    background: rgba(3,5,9,.74);
+    backdrop-filter: blur(3px);
+  }
+  .modal {
+    width: min(640px, 100%);
+    max-height: min(80vh, 700px);
+    overflow: auto;
+    background: var(--panel);
+    border: 1px solid #3b4b64;
+    border-radius: 6px;
+    box-shadow: 0 24px 90px rgba(0,0,0,.62);
+  }
+  .modal.wide { width: min(980px, 100%); }
+  .modal-head { display: flex; align-items: center; gap: 10px; padding: 11px 13px; border-bottom: 1px solid var(--line); background: #10151e; }
+  .modal-head h2 { margin: 0; font-size: 14px; }
+  .modal-head .grow { flex: 1; }
+  .modal-body { padding: 13px; }
+  .modal-footer { display: flex; gap: 8px; align-items: center; padding: 10px 13px; border-top: 1px solid var(--line); background: #0b1018; }
+  .modal-footer .grow { flex: 1; }
+  .model-list { margin-top: 9px; border: 1px solid var(--line-soft); border-radius: 4px; overflow: hidden; }
+  .model-row { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid var(--line-soft); }
+  .model-row:last-child { border-bottom: 0; }
+  .model-row:hover { background: #111827; }
+  .model-row.selected { background: #172133; }
+  .model-row .meta { color: var(--faint); font-size: 10px; text-align: right; }
+  .confirm-copy { color: var(--muted); margin: 0 0 12px; }
+  .confirm-copy strong { color: var(--text); }
+  .modal .field { margin-bottom: 10px; }
+
+  .switcher {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    z-index: 80;
+    display: flex; align-items: center; gap: 10px;
+    padding: 7px 9px;
+    background: #f3f6fb;
+    color: #0b0d10;
+    border: 1px solid #ffffff;
+    border-radius: 999px;
+    box-shadow: 0 10px 36px rgba(0,0,0,.55);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .switcher button {
+    width: 27px; height: 27px; padding: 0;
+    border-radius: 50%;
+    background: #0b0d10; color: #fff; border-color: #0b0d10;
+    font-size: 14px; line-height: 1;
+  }
+  .switcher .label { font-weight: 800; letter-spacing: .02em; }
+  .switcher .hint { color: #596274; font-size: 9px; }
+
+  @media (max-width: 860px) {
+    .split { grid-template-columns: 1fr; }
+    .list-pane { border-right: 0; border-bottom: 1px solid var(--line); max-height: 260px; overflow: auto; }
+    .form-grid { grid-template-columns: 1fr; }
+    .perm-grid { grid-template-columns: 1fr; }
+    .rule-row { grid-template-columns: 20px 1fr 1fr 74px 58px; }
+    .rule-composer { grid-template-columns: 1fr 1fr 74px 48px; padding-left: 5px; }
+    .rule-error { padding-left: 5px; }
+    th:nth-child(4), td:nth-child(4), th:nth-child(5), td:nth-child(5) { display: none; }
+    .wizard-agent { flex-direction: column; }
+    .wizard-agent .side { text-align: left; }
+    .prototype-state { margin-left: 0; width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header class="prototype-header">
+  <span class="prototype-tag">THROWAWAY PROTOTYPE</span>
+  <span class="prototype-question">Which dialog layout and keyboard flow should the Subagent Manager use?</span>
+  <span class="prototype-state" id="meta"></span>
+</header>
+
+<main id="app"></main>
+<div id="switcher" class="switcher"></div>
+<datalist id="actions-list"></datalist>
+
+<script>
+const VARIANTS = {
+  A: { name: "Split pane" },
+  B: { name: "Wizard" },
+  C: { name: "Table + tabs" },
+};
+const STEPS = ["Identity", "Model", "Prompt", "Permissions", "Review"];
+const ACTIONS = ["*", "read", "edit", "shell", "subagent", "skill", "webfetch", "websearch", "external_directory", "question", "generate_image", "execute"];
+const MODELS = [
+  { id: "", name: "Inherit parent model", provider: "default" },
+  { id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "anthropic" },
+  { id: "openai/gpt-6.1-sol", name: "GPT-6.1 Sol", provider: "openai" },
+  { id: "opencode/deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash Free", provider: "opencode" },
+  { id: "opencode/tidepool-alpha-free", name: "Tidepool Alpha Free", provider: "opencode" },
+  { id: "local/inkling-2-mini-q4-k-xl", name: "Inkling 2 Mini", provider: "local" },
+];
+const BASE_RULES = [
+  { action: "*", resource: "*", effect: "allow" },
+  { action: "read", resource: "*.env", effect: "ask" },
+  { action: "read", resource: "*.env.*", effect: "ask" },
+  { action: "read", resource: "*.env.example", effect: "allow" },
+  { action: "shell", resource: "git push *", effect: "deny" },
+];
+const SEED_AGENTS = [
+  { id: "build", kind: "built-in", description: "Default coding agent", model: null, system: "", permissions: [] },
+  { id: "plan", kind: "built-in", description: "Planning agent", model: null, system: "", permissions: [] },
+  { id: "general", kind: "built-in", override: true, description: "General-purpose subagent", model: null, system: "", permissions: [{ action: "subagent", resource: "*", effect: "allow" }] },
+  { id: "explore", kind: "built-in", override: true, description: "Searches and reads without editing", model: null, system: "", permissions: [{ action: "subagent", resource: "*", effect: "allow" }] },
+  { id: "reviewer", kind: "custom", description: "Reviews changes for correctness and missing tests.", model: "anthropic/claude-sonnet-5-5", system: "Review the current changes. List findings in severity order with file and line references.", permissions: [{ action: "read", resource: "*", effect: "allow" }, { action: "edit", resource: "*", effect: "deny" }, { action: "shell", resource: "*", effect: "deny" }] },
+  { id: "ops-runner", kind: "custom", description: "Runs approved operational commands.", model: null, system: "", permissions: [{ action: "shell", resource: "git status *", effect: "allow" }, { action: "shell", resource: "*", effect: "ask" }] },
+  { id: "legacy-helper", kind: "custom", readOnly: "Defined in 2 global sources", description: "Needs manual consolidation before editing.", model: null, system: "", permissions: [] },
+];
+
+let agents = clone(SEED_AGENTS);
+const initialVariant = new URLSearchParams(location.search).get("variant");
+let state = {
+  variant: VARIANTS[initialVariant] ? initialVariant : "A",
+  screen: "browse",
+  selectedId: "reviewer",
+  draft: null,
+  dirty: false,
+  saving: false,
+  status: "",
+  toast: "",
+  showErrors: false,
+  modelOpen: false,
+  modelQuery: "",
+  modelIndex: 0,
+  permOpen: false,
+  ruleIndex: 0,
+  newRule: { action: "", resource: "", effect: "ask" },
+  ruleError: "",
+  confirm: null,
+  confirmText: "",
+  wizardStep: 0,
+  activeTab: "profile",
+};
+
+function clone(value) { return JSON.parse(JSON.stringify(value)); }
+function esc(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+}
+function agentById(id) { return agents.find((agent) => agent.id === id); }
+function currentAgent() { return state.draft ? agentById(state.draft.originalId) : null; }
+function modelName(id) { const model = MODELS.find((item) => item.id === id); return model ? model.name : (id || "Inherit parent model"); }
+function modelMeta(id) { const model = MODELS.find((item) => item.id === id); return model ? model.provider : "unavailable"; }
+function isLocked() { return Boolean(state.draft && (state.draft.readOnly || state.saving)); }
+function validate(draft) {
+  const errors = {};
+  if (!draft) return errors;
+  const id = draft.id.trim();
+  if (!id) errors.id = "Agent ID is required.";
+  else if (id !== draft.originalId && !/^[a-z][a-z0-9-]{0,63}$/.test(id)) errors.id = "Use lower-case kebab-case, start with a letter, max 64 characters.";
+  if (agents.some((agent) => agent.id === id && agent.id !== draft.originalId)) errors.id = "An agent with this ID already exists.";
+  if (!draft.description.trim()) errors.description = "Description is required.";
+  if (draft.model && !MODELS.some((model) => model.id === draft.model)) errors.model = "Selected model is unavailable.";
+  draft.permissions.forEach((rule, index) => {
+    if (!rule.action.trim() || !rule.resource.trim() || !rule.effect) errors["rule" + index] = "Rule " + (index + 1) + " is incomplete.";
+  });
+  return errors;
+}
+function hasErrors() { return Object.keys(validate(state.draft)).length > 0; }
+function effectiveRules() { return BASE_RULES.concat(state.draft ? state.draft.permissions : []); }
+function filteredModels() {
+  const query = state.modelQuery.trim().toLowerCase();
+  return MODELS.filter((model) => !query || (model.name + " " + model.id + " " + model.provider).toLowerCase().includes(query));
+}
+function statusText() {
+  if (state.saving) return "Saving · lock · hash · backup · replace · reload";
+  return state.status;
+}
+
+function openEditor(id) {
+  const agent = agentById(id);
+  if (!agent) return;
+  state.selectedId = id;
+  state.draft = clone(agent);
+  state.draft.originalId = agent.id;
+  state.screen = "edit";
+  state.dirty = false;
+  state.status = "";
+  state.showErrors = false;
+  state.wizardStep = 0;
+  state.activeTab = "profile";
+  state.modelOpen = false;
+  state.permOpen = false;
+  state.confirm = null;
+  render();
+}
+function newAgent() {
+  if (state.screen === "edit" && state.dirty) {
+    state.confirm = { type: "discard", next: { type: "new" } };
+    render();
+    return;
+  }
+  state.selectedId = null;
+  state.draft = { id: "", kind: "custom", description: "", model: null, system: "", permissions: [], originalId: null, readOnly: null };
+  state.screen = "edit";
+  state.dirty = true;
+  state.status = "";
+  state.showErrors = false;
+  state.wizardStep = 0;
+  state.activeTab = "profile";
+  state.modelOpen = false;
+  state.permOpen = false;
+  state.confirm = null;
+  render();
+}
+function requestSelect(id) {
+  if (state.screen === "edit" && state.dirty) {
+    state.confirm = { type: "discard", next: { type: "select", id } };
+    render();
+    return;
+  }
+  openEditor(id);
+}
+function requestClose() {
+  if (state.saving) return;
+  if (state.dirty) {
+    state.confirm = { type: "discard", next: null };
+    render();
+    return;
+  }
+  closeEditor();
+}
+function closeEditor() {
+  state.screen = "browse";
+  state.draft = null;
+  state.dirty = false;
+  state.saving = false;
+  state.status = "";
+  state.showErrors = false;
+  state.modelOpen = false;
+  state.permOpen = false;
+  state.confirm = null;
+  render();
+}
+function discardChanges() {
+  const next = state.confirm ? state.confirm.next : null;
+  state.confirm = null;
+  if (next && next.type === "select") { openEditor(next.id); return; }
+  if (next && next.type === "new") { newAgent(); return; }
+  closeEditor();
+}
+function saveDraft() {
+  if (!state.draft || isLocked()) return;
+  const errors = validate(state.draft);
+  if (Object.keys(errors).length) {
+    state.showErrors = true;
+    render();
+    return;
+  }
+  state.showErrors = false;
+  state.saving = true;
+  state.status = "Saving · lock · hash · backup · replace · reload";
+  render();
+  window.setTimeout(() => {
+    const saved = clone(state.draft);
+    const oldId = saved.originalId;
+    delete saved.originalId;
+    if (oldId) {
+      const index = agents.findIndex((agent) => agent.id === oldId);
+      if (index >= 0) agents[index] = saved;
+      else agents.push(saved);
+    } else {
+      agents.push(saved);
+    }
+    state.draft = clone(saved);
+    state.draft.originalId = saved.id;
+    state.selectedId = saved.id;
+    state.saving = false;
+    state.dirty = false;
+    state.status = oldId && oldId !== saved.id ? "Saved · reload verified · subagent references updated" : "Saved · reload verified";
+    render();
+  }, 700);
+}
+function requestDelete() {
+  if (!state.draft || state.draft.originalId == null || isLocked()) return;
+  const agent = agentById(state.draft.originalId);
+  state.confirm = { type: agent && agent.kind === "built-in" ? "reset" : "delete", id: state.draft.id };
+  state.confirmText = "";
+  render();
+}
+function performDestructive() {
+  if (!state.confirm || state.confirmText !== state.confirm.id) return;
+  const { type, id } = state.confirm;
+  if (type === "delete") {
+    agents = agents.filter((agent) => agent.id !== id);
+    state.toast = "Deleted " + id + " · backup kept";
+  } else {
+    const agent = agentById(id);
+    if (agent) {
+      agent.override = false;
+      agent.model = null;
+      agent.system = "";
+      agent.permissions = [];
+    }
+    state.toast = "Reset " + id + " to built-in";
+  }
+  state.confirm = null;
+  state.confirmText = "";
+  closeEditor();
+}
+function openModel() {
+  if (!state.draft || isLocked()) return;
+  state.modelOpen = true;
+  state.modelQuery = "";
+  state.modelIndex = 0;
+  render();
+}
+function pickModel(id) {
+  if (!state.draft || isLocked()) return;
+  state.draft.model = id || null;
+  state.dirty = true;
+  state.modelOpen = false;
+  state.modelQuery = "";
+  render();
+}
+function openPermissions() {
+  if (!state.draft) return;
+  state.permOpen = true;
+  state.ruleIndex = 0;
+  render();
+}
+function moveRule(index, delta) {
+  if (!state.draft || isLocked()) return;
+  const target = index + delta;
+  if (target < 0 || target >= state.draft.permissions.length) return;
+  const [rule] = state.draft.permissions.splice(index, 1);
+  state.draft.permissions.splice(target, 0, rule);
+  state.ruleIndex = target;
+  state.dirty = true;
+  render();
+}
+function removeRule(index) {
+  if (!state.draft || isLocked()) return;
+  state.draft.permissions.splice(index, 1);
+  state.ruleIndex = Math.max(0, Math.min(state.ruleIndex, state.draft.permissions.length - 1));
+  state.dirty = true;
+  render();
+}
+function addRule() {
+  if (!state.draft || isLocked()) return;
+  const rule = {
+    action: state.newRule.action.trim(),
+    resource: state.newRule.resource.trim(),
+    effect: state.newRule.effect,
+  };
+  if (!rule.action || !rule.resource) { state.ruleError = "Action and resource are required."; render(); return; }
+  if (state.draft.permissions.some((item) => item.action === rule.action && item.resource === rule.resource && item.effect === rule.effect)) {
+    state.ruleError = "This exact rule already exists.";
+    render();
+    return;
+  }
+  state.draft.permissions.push(rule);
+  state.newRule = { action: "", resource: "", effect: "ask" };
+  state.ruleError = "";
+  state.ruleIndex = state.draft.permissions.length - 1;
+  state.dirty = true;
+  render();
+  focusComposer();
+}
+function cycleVariant(delta) {
+  const keys = Object.keys(VARIANTS);
+  const index = keys.indexOf(state.variant);
+  state.variant = keys[(index + delta + keys.length) % keys.length];
+  const url = new URL(location.href);
+  url.searchParams.set("variant", state.variant);
+  history.replaceState({}, "", url);
+  render();
+}
+function setTab(tab) { state.activeTab = tab; render(); }
+function wizardNext() {
+  if (!state.draft) return;
+  if (state.wizardStep === 0) {
+    const errors = validate(state.draft);
+    if (errors.id || errors.description) { state.showErrors = true; render(); return; }
+  }
+  if (state.wizardStep === 4) { saveDraft(); return; }
+  state.wizardStep = Math.min(4, state.wizardStep + 1);
+  render();
+}
+function wizardBack() {
+  if (state.wizardStep === 0) { requestClose(); return; }
+  state.wizardStep -= 1;
+  render();
+}
+
+function focusComposer() {
+  requestAnimationFrame(() => document.querySelector("[data-new-rule-action]")?.focus());
+}
+function focusAutofocus() {
+  requestAnimationFrame(() => document.querySelector("[data-autofocus]")?.focus());
+}
+function refreshSaveButtons() {
+  const disabled = !state.draft || !state.dirty || state.saving || Boolean(state.draft.readOnly) || hasErrors();
+  document.querySelectorAll("[data-save]").forEach((button) => { button.disabled = disabled; });
+}
+function refreshComposer() {
+  const button = document.querySelector('[data-action="add-rule"]');
+  if (button) button.disabled = !state.draft || isLocked() || !state.newRule.action.trim() || !state.newRule.resource.trim();
+}
+function renderModelListOnly() {
+  const list = document.getElementById("model-list");
+  if (!list) return;
+  list.innerHTML = modelRows();
+}
+function moveModel(delta) {
+  const models = filteredModels();
+  state.modelIndex = Math.max(0, Math.min(state.modelIndex + delta, models.length - 1));
+  renderModelListOnly();
+}
+function updateConfirmButton() {
+  const button = document.querySelector('[data-action="confirm-destructive"]');
+  if (button && state.confirm) button.disabled = state.confirmText !== state.confirm.id;
+}
+
+function termHead(title) {
+  return `<div class="term-head"><div class="term-dots"><span class="term-dot"></span><span class="term-dot"></span><span class="term-dot"></span></div><span class="term-title">${esc(title)}</span><span class="spacer"></span><span class="badge saved">GLOBAL</span></div>`;
+}
+function targetLine() {
+  return `<div class="target">target <strong>localhost:4096</strong> · <strong>C:\\Users\\alexz\\.config\\opencode\\opencode.jsonc</strong> · Windows x64 · explicit Save</div>`;
+}
+function statusBar(hints) {
+  const message = statusText();
+  return `<div class="statusbar"><span class="${state.saving ? "warn" : ""}">${esc(message || state.toast || "Ready")}</span><span class="grow"></span>${hints.map((hint) => `<span><span class="key">${esc(hint[0])}</span> ${esc(hint[1])}</span>`).join("")}</div>`;
+}
+function kindBadge(agent) {
+  const badges = [`<span class="badge ${agent.kind === "built-in" ? "builtin" : "custom"}">${agent.kind === "built-in" ? "built-in" : "custom"}</span>`];
+  if (agent.override) badges.push('<span class="badge override">override</span>');
+  if (agent.readOnly) badges.push('<span class="badge readonly">read-only</span>');
+  return badges.join("");
+}
+function errorFor(field) {
+  if (!state.showErrors || !state.draft) return "";
+  const error = validate(state.draft)[field];
+  return error ? `<span class="error">${esc(error)}</span>` : "";
+}
+function field(label, key, value, options) {
+  const opts = options || {};
+  const disabled = isLocked() ? " disabled" : "";
+  const tag = opts.textarea
+    ? `<textarea data-field="${key}"${disabled}${opts.rows ? ` rows="${opts.rows}"` : ""}>${esc(value)}</textarea>`
+    : `<input data-field="${key}" value="${esc(value)}"${disabled}${opts.placeholder ? ` placeholder="${esc(opts.placeholder)}"` : ""}>`;
+  return `<div class="field ${opts.full ? "full" : ""}"><label>${esc(label)}</label>${tag}${errorFor(key)}${opts.hint ? `<span class="hint">${esc(opts.hint)}</span>` : ""}</div>`;
+}
+
+function renderA() {
+  const draft = state.draft;
+  return `<div class="term variant-a">${termHead("OpenCode · Subagents")}${targetLine()}
+    <div class="split">
+      <aside class="list-pane">
+        <div class="pane-title"><span>Agents</span><button class="btn-quiet" data-action="new-agent">n new</button></div>
+        ${agents.map(agentRowA).join("")}
+      </aside>
+      <section class="editor-pane">${draft ? editorA(draft) : emptyEditor()}</section>
+    </div>
+    ${statusBar([["↑↓", "select"], ["enter", "edit"], ["n", "new"], ["esc", "close"], ["ctrl+s", "save"]])}
+    ${state.permOpen ? renderPermissionsModal() : ""}
+    ${state.modelOpen ? renderModelModal() : ""}
+    ${renderConfirm()}
+  </div>`;
+}
+function agentRowA(agent) {
+  const selected = state.draft && state.draft.originalId === agent.id;
+  return `<div class="agent-row ${selected ? "selected" : ""}" data-action="select-agent" data-id="${esc(agent.id)}">
+    <div class="line"><span class="id">${esc(agent.id)}</span>${kindBadge(agent)}</div>
+    <div class="desc">${esc(agent.description)}</div>
+    <div class="meta">${esc(modelName(agent.model))} · ${agent.permissions.length} rules${agent.readOnly ? " · " + esc(agent.readOnly) : ""}</div>
+  </div>`;
+}
+function emptyEditor() {
+  return `<div class="empty"><div><strong>Select an agent</strong>Choose a profile on the left, or press <span class="key">n</span> to create one.</div></div>`;
+}
+function editorA(draft) {
+  const readonly = draft.readOnly ? `<div class="banner">Read-only: ${esc(draft.readOnly)}. Edit is blocked until the configuration is consolidated.</div>` : "";
+  const locked = isLocked() ? " disabled" : "";
+  const saveDisabled = !state.dirty || state.saving || Boolean(draft.readOnly) || hasErrors() ? " disabled" : "";
+  return `<div class="editor-head"><div><h2>${esc(draft.id || "new-agent")}</h2><div class="sub">${draft.kind === "built-in" ? "Built-in agent" : "Custom agent"} · ${draft.permissions.length} permission rules</div></div><div class="grow"></div>${draft.kind === "built-in" && draft.override ? '<span class="badge override">override</span>' : ""}</div>
+    ${readonly}
+    <div class="form-grid">
+      ${field("Agent ID", "id", draft.id, { hint: "lower-case kebab-case · no display name in V2" })}
+      ${field("Description", "description", draft.description, { hint: "shown to the parent agent when choosing a subagent" })}
+      <div class="field full"><label>Model</label><div class="model-line"><div class="model-name"><input value="${esc(modelName(draft.model))}" disabled></div><button data-action="open-model"${locked}>Choose model</button></div>${errorFor("model")}</div>
+      ${field("System prompt", "system", draft.system, { textarea: true, rows: 7, full: true, hint: "optional · appended to the agent's base instructions" })}
+      <div class="field full"><label>Permissions</label><div class="perm-summary"><span><span class="count">${draft.permissions.length} ordered rules</span> <span class="hint">last matching rule wins</span></span><button data-action="open-permissions">Edit permissions</button></div></div>
+    </div>
+    ${statusText() ? `<div class="save-state">${esc(statusText())}</div>` : ""}
+    <div class="actions"><button class="btn-primary" data-action="save" data-save${saveDisabled}>Save</button><button data-action="cancel"${state.saving ? " disabled" : ""}>Cancel</button><span class="grow"></span><button class="btn-danger" data-action="delete"${draft.originalId == null || isLocked() || draft.readOnly || (draft.kind === "built-in" && !draft.override) ? " disabled" : ""}>${draft.kind === "built-in" ? "Reset override" : "Delete"}</button></div>`;
+}
+
+function renderB() {
+  if (state.screen === "browse") {
+    return `<div class="term variant-b">${termHead("OpenCode · Subagents")}${targetLine()}
+      <div class="wizard-list"><div class="wizard-list-head"><div><h2>Global subagents</h2><div class="sub">Select a profile, then step through the editor.</div></div><button class="btn-primary" data-action="new-agent">n new agent</button></div>
+      ${agents.map(agentCardB).join("")}</div>
+      ${statusBar([["↑↓", "select"], ["enter", "edit"], ["n", "new"], ["esc", "close"]])}
+      ${renderConfirm()}
+    </div>`;
+  }
+  return `<div class="term variant-b">${termHead("OpenCode · Subagents")}${targetLine()}
+    <div class="wizard-shell">${wizardHead()}${wizardBody()}${wizardFooter()}</div>
+    ${statusBar([["enter", "next"], ["esc", "back"], ["ctrl+s", "save"], ["tab", "focus"]])}
+    ${state.modelOpen ? renderModelModal() : ""}
+    ${renderConfirm()}
+  </div>`;
+}
+function agentCardB(agent) {
+  const selected = state.draft && state.draft.originalId === agent.id;
+  return `<div class="wizard-agent ${selected ? "selected" : ""}" data-action="select-agent" data-id="${esc(agent.id)}">
+    <div><h3>${esc(agent.id)} ${kindBadge(agent)}</h3><p>${esc(agent.description)}</p></div>
+    <div class="side">${esc(modelName(agent.model))}<br>${agent.permissions.length} rules${agent.readOnly ? "<br>read-only" : ""}</div>
+  </div>`;
+}
+function wizardHead() {
+  return `<div class="wizard-head"><h2>${esc(state.draft.id || "new-agent")}</h2><div class="sub">${state.draft.readOnly ? "Read-only · " + esc(state.draft.readOnly) : "Step " + (state.wizardStep + 1) + " of " + STEPS.length}</div><div class="steps">${STEPS.map((step, index) => `<span class="step ${index === state.wizardStep ? "active" : index < state.wizardStep ? "done" : ""}">${index + 1} ${esc(step)}</span>`).join("")}</div></div>`;
+}
+function wizardBody() {
+  const draft = state.draft;
+  const locked = isLocked() ? " disabled" : "";
+  if (state.wizardStep === 0) {
+    return `<div class="wizard-body"><h3>Identity</h3><p class="lead">The ID is the only name V2 exposes. Use a stable, lower-case identifier.</p><div class="form-grid">${field("Agent ID", "id", draft.id, { hint: "lower-case kebab-case · no display name in V2" })}${field("Description", "description", draft.description, { hint: "shown to the parent agent when choosing a subagent" })}</div></div>`;
+  }
+  if (state.wizardStep === 1) {
+    return `<div class="wizard-body"><h3>Model</h3><p class="lead">Inherit the parent session model, or pin a model and variant.</p><div class="field"><label>Selected model</label><div class="model-line"><div class="model-name"><input value="${esc(modelName(draft.model))}" disabled></div><button data-action="open-model"${locked}>Choose model</button></div>${errorFor("model")}</div><div class="banner">Explicitly selected models must exist when Save runs. Missing later is a warning, never an automatic rewrite.</div></div>`;
+  }
+  if (state.wizardStep === 2) {
+    return `<div class="wizard-body"><h3>System prompt</h3><p class="lead">Optional. This text becomes the agent's system prompt.</p>${field("Prompt", "system", draft.system, { textarea: true, rows: 10, full: true })}</div>`;
+  }
+  if (state.wizardStep === 3) {
+    return `<div class="wizard-body"><h3>Permissions</h3><p class="lead">Ordered rules. The last matching rule wins.</p><div class="perm-grid"><div>${renderRulesPanel()}</div><div>${renderEffectivePanel()}</div></div></div>`;
+  }
+  return `<div class="wizard-body"><h3>Review</h3><p class="lead">Save runs one locked, hash-checked, atomic transaction and verifies reload.</p><dl class="review-grid"><dt>Agent ID</dt><dd>${esc(draft.id || "—")}</dd><dt>Description</dt><dd>${esc(draft.description || "—")}</dd><dt>Model</dt><dd>${esc(modelName(draft.model))}</dd><dt>Prompt</dt><dd>${draft.system ? "custom prompt · " + draft.system.length + " chars" : "empty"}</dd><dt>Permissions</dt><dd>${draft.permissions.length} ordered rules</dd><dt>Target</dt><dd>localhost:4096 · global JSONC</dd></dl>${draft.readOnly ? `<div class="banner">Read-only: ${esc(draft.readOnly)}.</div>` : ""}</div>`;
+}
+function wizardFooter() {
+  const last = state.wizardStep === 4;
+  const saveDisabled = !state.dirty || state.saving || Boolean(state.draft.readOnly) || hasErrors() ? " disabled" : "";
+  return `<div class="wizard-footer"><button data-action="wizard-back"${state.saving ? " disabled" : ""}>${state.wizardStep === 0 ? "Cancel" : "Back"}</button><span class="grow"></span><button class="btn-primary" data-action="${last ? "save" : "wizard-next"}" ${last ? "data-save" : ""}${last ? saveDisabled : ""}>${last ? "Save" : "Continue"}</button></div>`;
+}
+
+function renderC() {
+  if (state.screen === "browse") {
+    return `<div class="term variant-c">${termHead("OpenCode · Subagents")}${targetLine()}
+      <div class="table-wrap"><div class="table-head"><div><h2>Global subagents</h2><div class="sub">Table-first view · enter opens the tabbed editor</div></div><div class="grow"></div><button class="btn-primary" data-action="new-agent">n new agent</button></div>
+      <table><thead><tr><th>Agent</th><th>Kind</th><th>Model</th><th>Rules</th><th>State</th></tr></thead><tbody>${agents.map(agentRowC).join("")}</tbody></table></div>
+      ${statusBar([["↑↓", "select"], ["enter", "edit"], ["n", "new"], ["esc", "close"]])}
+      ${renderConfirm()}
+    </div>`;
+  }
+  return `<div class="term variant-c">${termHead("OpenCode · Subagents")}${targetLine()}
+    <div class="tabs">${["profile", "prompt", "permissions", "effective"].map((tab, index) => `<button class="tab ${state.activeTab === tab ? "active" : ""}" data-action="set-tab" data-tab="${tab}">${index + 1} ${tab[0].toUpperCase() + tab.slice(1)}</button>`).join("")}<span class="grow"></span><button class="btn-quiet" data-action="cancel">esc close</button></div>
+    <div class="tab-body">${tabBodyC()}</div>
+    ${statusBar([["1-4", "tab"], ["ctrl+s", "save"], ["esc", "close"]])}
+    ${state.modelOpen ? renderModelModal() : ""}
+    ${renderConfirm()}
+  </div>`;
+}
+function agentRowC(agent) {
+  const selected = state.draft && state.draft.originalId === agent.id;
+  return `<tr class="agent-tr ${selected ? "selected" : ""}" data-action="select-agent" data-id="${esc(agent.id)}"><td><div class="id">${esc(agent.id)}</div><div class="desc">${esc(agent.description)}</div></td><td>${kindBadge(agent)}</td><td>${esc(modelName(agent.model))}</td><td>${agent.permissions.length}</td><td>${agent.readOnly ? '<span class="badge readonly">read-only</span>' : agent.override ? '<span class="badge override">override</span>' : '<span class="badge saved">editable</span>'}</td></tr>`;
+}
+function tabBodyC() {
+  const draft = state.draft;
+  const locked = isLocked() ? " disabled" : "";
+  if (state.activeTab === "profile") {
+    return `<h3>Profile</h3><p class="lead">${draft.kind === "built-in" ? "Built-in agent" : "Custom agent"} · ${draft.permissions.length} rules</p>${draft.readOnly ? `<div class="banner">Read-only: ${esc(draft.readOnly)}.</div>` : ""}<div class="form-grid">${field("Agent ID", "id", draft.id, { hint: "lower-case kebab-case · no display name in V2" })}${field("Description", "description", draft.description)}<div class="field full"><label>Model</label><div class="model-line"><div class="model-name"><input value="${esc(modelName(draft.model))}" disabled></div><button data-action="open-model"${locked}>Choose model</button></div>${errorFor("model")}</div></div>`;
+  }
+  if (state.activeTab === "prompt") {
+    return `<h3>Prompt</h3><p class="lead">Optional system prompt for this profile.</p>${field("System prompt", "system", draft.system, { textarea: true, rows: 14, full: true })}`;
+  }
+  if (state.activeTab === "permissions") {
+    return `<h3>Permissions</h3><p class="lead">Ordered rules. The last matching rule wins.</p>${renderRulesPanel()}`;
+  }
+  return `<h3>Effective preview</h3><p class="lead">Approximation from configured rules. Runtime approvals and managed policy are not included.</p>${renderEffectivePanel()}`;
+}
+
+function renderRulesPanel() {
+  const locked = isLocked() ? " disabled" : "";
+  return `<div class="rules-panel"><div class="rules-head"><h3>Profile rules</h3><span class="hint">${state.draft.permissions.length} rules · last match wins</span></div>
+    ${state.draft.permissions.length ? state.draft.permissions.map((rule, index) => ruleRow(rule, index, locked)).join("") : `<div class="empty" style="min-height:80px;padding:10px">No profile rules. The base and global rules still apply.</div>`}
+    <div class="rule-composer"><input data-new-rule-action list="actions-list" placeholder="action" value="${esc(state.newRule.action)}"${locked}><input data-new-rule-resource placeholder="resource" value="${esc(state.newRule.resource)}"${locked}><select data-new-rule-effect${locked}><option value="allow"${state.newRule.effect === "allow" ? " selected" : ""}>allow</option><option value="ask"${state.newRule.effect === "ask" ? " selected" : ""}>ask</option><option value="deny"${state.newRule.effect === "deny" ? " selected" : ""}>deny</option></select><button data-action="add-rule"${locked || !state.newRule.action.trim() || !state.newRule.resource.trim() ? " disabled" : ""}>Add</button></div>
+    <div class="rule-error">${esc(state.ruleError)}</div>
+  </div>`;
+}
+function ruleRow(rule, index, locked) {
+  return `<div class="rule-row ${state.ruleIndex === index ? "selected" : ""}" data-action="select-rule" data-index="${index}"><span class="rule-index">${index + 1}</span><input data-rule-field="action" data-index="${index}" list="actions-list" value="${esc(rule.action)}"${locked}><input data-rule-field="resource" data-index="${index}" value="${esc(rule.resource)}"${locked}><select data-rule-field="effect" data-index="${index}"${locked}><option value="allow"${rule.effect === "allow" ? " selected" : ""}>allow</option><option value="ask"${rule.effect === "ask" ? " selected" : ""}>ask</option><option value="deny"${rule.effect === "deny" ? " selected" : ""}>deny</option></select><div class="rule-actions"><button data-action="move-rule" data-index="${index}" data-delta="-1"${locked || index === 0 ? " disabled" : ""}>↑</button><button data-action="move-rule" data-index="${index}" data-delta="1"${locked || index === state.draft.permissions.length - 1 ? " disabled" : ""}>↓</button><button data-action="remove-rule" data-index="${index}"${locked}>×</button></div></div>`;
+}
+function renderEffectivePanel() {
+  return `<div class="effective-panel"><h3>Effective preview · approximation</h3><p class="note">Merged configured rules only. No source attribution. Runtime approvals, plugin hooks and managed policy may differ.</p>${effectiveRules().map((rule) => `<div class="effective-rule"><span>${esc(rule.action)}</span><span>${esc(rule.resource)}</span><span class="effect ${esc(rule.effect)}">${esc(rule.effect)}</span></div>`).join("")}</div>`;
+}
+function renderPermissionsModal() {
+  return `<div class="overlay" data-action="close-permissions"><div class="modal wide" onclick="event.stopPropagation()"><div class="modal-head"><h2>Permissions · ${esc(state.draft.id || "new-agent")}</h2><span class="badge">ordered</span><span class="grow"></span><button class="btn-quiet" data-action="close-permissions">esc</button></div><div class="modal-body"><div class="perm-grid"><div>${renderRulesPanel()}</div><div>${renderEffectivePanel()}</div></div></div><div class="modal-footer"><span class="hint">a add · x remove · shift+↑↓ reorder · esc close</span><span class="grow"></span><button class="btn-primary" data-action="close-permissions">Done</button></div></div></div>`;
+}
+function modelRows() {
+  const models = filteredModels();
+  if (!models.length) return `<div class="model-row"><span>No models match.</span></div>`;
+  return models.map((model, index) => `<div class="model-row ${index === state.modelIndex ? "selected" : ""}" data-action="pick-model" data-model="${esc(model.id)}"><span>${esc(model.name)}</span><span class="meta">${esc(model.id || "default")}<br>${esc(model.provider)}</span></div>`).join("");
+}
+function renderModelModal() {
+  return `<div class="overlay" data-action="close-model"><div class="modal" onclick="event.stopPropagation()"><div class="modal-head"><h2>Choose model</h2><span class="grow"></span><button class="btn-quiet" data-action="close-model">esc</button></div><div class="modal-body"><input data-model-search data-autofocus placeholder="Search models…" value="${esc(state.modelQuery)}"><div class="model-list" id="model-list">${modelRows()}</div></div><div class="modal-footer"><span class="hint">↑↓ move · enter select · esc close</span><span class="grow"></span><button data-action="close-model">Cancel</button></div></div></div>`;
+}
+function renderConfirm() {
+  if (!state.confirm) return "";
+  if (state.confirm.type === "discard") {
+    return `<div class="overlay"><div class="modal"><div class="modal-head"><h2>Discard changes?</h2><span class="grow"></span></div><div class="modal-body"><p class="confirm-copy">Your draft has unsaved changes. Discard it and continue?</p></div><div class="modal-footer"><button data-action="keep-editing">Keep editing</button><span class="grow"></span><button class="btn-danger" data-action="confirm-discard">Discard</button></div></div></div>`;
+  }
+  const verb = state.confirm.type === "reset" ? "Reset" : "Delete";
+  return `<div class="overlay"><div class="modal"><div class="modal-head"><h2>${verb} ${esc(state.confirm.id)}?</h2><span class="grow"></span></div><div class="modal-body"><p class="confirm-copy">${state.confirm.type === "reset" ? "This removes the global override and restores the built-in definition." : "This removes the global definition. A protected backup is kept."} Type <strong>${esc(state.confirm.id)}</strong> to confirm.</p><div class="field"><label>Agent ID</label><input data-confirm-input data-autofocus value="${esc(state.confirmText)}"></div></div><div class="modal-footer"><button data-action="keep-editing">Cancel</button><span class="grow"></span><button class="btn-danger" data-action="confirm-destructive"${state.confirmText !== state.confirm.id ? " disabled" : ""}>${verb}</button></div></div></div>`;
+}
+
+function renderMeta() {
+  const draftState = state.draft ? `${state.draft.id || "new"} · ${state.saving ? "saving" : state.dirty ? "dirty" : "clean"}` : "no draft";
+  document.getElementById("meta").textContent = `${state.variant} · ${VARIANTS[state.variant].name} · selected ${state.selectedId || "none"} · ${state.screen} · ${draftState}`;
+}
+function renderSwitcher() {
+  document.getElementById("switcher").innerHTML = `<button data-action="prev-variant" title="Previous variant">←</button><span class="label">${state.variant} · ${esc(VARIANTS[state.variant].name)}</span><span class="hint">alt+←/→</span><button data-action="next-variant" title="Next variant">→</button>`;
+}
+function render() {
+  document.getElementById("actions-list").innerHTML = ACTIONS.map((action) => `<option value="${esc(action)}"></option>`).join("");
+  document.getElementById("app").innerHTML = state.variant === "A" ? renderA() : state.variant === "B" ? renderB() : renderC();
+  renderMeta();
+  renderSwitcher();
+  refreshSaveButtons();
+  refreshComposer();
+  focusAutofocus();
+}
+
+document.addEventListener("click", (event) => {
+  const target = event.target.closest("[data-action]");
+  if (!target) return;
+  const action = target.dataset.action;
+  if (action === "prev-variant") { cycleVariant(-1); return; }
+  if (action === "next-variant") { cycleVariant(1); return; }
+  if (action === "select-agent") { requestSelect(target.dataset.id); return; }
+  if (action === "new-agent") { newAgent(); return; }
+  if (action === "open-model") { openModel(); return; }
+  if (action === "close-model") { state.modelOpen = false; render(); return; }
+  if (action === "pick-model") { pickModel(target.dataset.model); return; }
+  if (action === "open-permissions") { openPermissions(); return; }
+  if (action === "close-permissions") { state.permOpen = false; render(); return; }
+  if (action === "select-rule") {
+    if (event.target.closest("input, select, button")) return;
+    state.ruleIndex = Number(target.dataset.index);
+    render();
+    return;
+  }
+  if (action === "move-rule") { moveRule(Number(target.dataset.index), Number(target.dataset.delta)); return; }
+  if (action === "remove-rule") { removeRule(Number(target.dataset.index)); return; }
+  if (action === "add-rule") { addRule(); return; }
+  if (action === "save") { saveDraft(); return; }
+  if (action === "cancel") { requestClose(); return; }
+  if (action === "delete") { requestDelete(); return; }
+  if (action === "wizard-next") { wizardNext(); return; }
+  if (action === "wizard-back") { wizardBack(); return; }
+  if (action === "set-tab") { setTab(target.dataset.tab); return; }
+  if (action === "confirm-discard") { discardChanges(); return; }
+  if (action === "keep-editing") { state.confirm = null; render(); return; }
+  if (action === "confirm-destructive") { performDestructive(); return; }
+});
+
+document.addEventListener("input", (event) => {
+  const target = event.target;
+  if (target.matches("[data-field]") && state.draft) {
+    state.draft[target.dataset.field] = target.value;
+    state.dirty = true;
+    refreshSaveButtons();
+    renderMeta();
+  }
+  if (target.matches("[data-rule-field]") && state.draft) {
+    const index = Number(target.dataset.index);
+    state.draft.permissions[index][target.dataset.ruleField] = target.value;
+    state.dirty = true;
+    refreshSaveButtons();
+    renderMeta();
+  }
+  if (target.matches("[data-new-rule-action]")) { state.newRule.action = target.value; refreshComposer(); }
+  if (target.matches("[data-new-rule-resource]")) { state.newRule.resource = target.value; refreshComposer(); }
+  if (target.matches("[data-new-rule-effect]")) { state.newRule.effect = target.value; }
+  if (target.matches("[data-model-search]")) {
+    state.modelQuery = target.value;
+    state.modelIndex = 0;
+    renderModelListOnly();
+  }
+  if (target.matches("[data-confirm-input]")) {
+    state.confirmText = target.value;
+    updateConfirmButton();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    event.preventDefault();
+    cycleVariant(event.key === "ArrowRight" ? 1 : -1);
+    return;
+  }
+  const tag = (event.target.tagName || "").toLowerCase();
+  const typing = ["input", "textarea", "select"].includes(tag) || event.target.isContentEditable;
+
+  if (state.modelOpen) {
+    if (event.key === "Escape") { event.preventDefault(); state.modelOpen = false; render(); return; }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); moveModel(event.key === "ArrowDown" ? 1 : -1); return; }
+    if (event.key === "Enter") { event.preventDefault(); const model = filteredModels()[state.modelIndex]; if (model) pickModel(model.id); return; }
+    return;
+  }
+  if (state.confirm) {
+    if (event.key === "Escape") { event.preventDefault(); state.confirm = null; render(); return; }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (state.confirm.type === "discard") discardChanges();
+      else if (state.confirmText === state.confirm.id) performDestructive();
+      return;
+    }
+    return;
+  }
+  if (event.key === "Escape") {
+    if (state.permOpen) { event.preventDefault(); state.permOpen = false; render(); return; }
+    if (state.screen === "edit") { event.preventDefault(); requestClose(); return; }
+    return;
+  }
+  if (typing) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); saveDraft(); return; }
+
+  const permissionView = state.permOpen || (state.screen === "edit" && ((state.variant === "B" && state.wizardStep === 3) || (state.variant === "C" && state.activeTab === "permissions")));
+  if (permissionView && state.draft) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); state.ruleIndex = Math.max(0, Math.min(state.ruleIndex + (event.key === "ArrowDown" ? 1 : -1), state.draft.permissions.length - 1)); render(); return; }
+    if (event.key === "a") { event.preventDefault(); focusComposer(); return; }
+    if (event.key === "x") { event.preventDefault(); removeRule(state.ruleIndex); return; }
+    if (event.shiftKey && event.key === "ArrowUp") { event.preventDefault(); moveRule(state.ruleIndex, -1); return; }
+    if (event.shiftKey && event.key === "ArrowDown") { event.preventDefault(); moveRule(state.ruleIndex, 1); return; }
+  }
+
+  if (state.screen === "browse") {
+    const index = agents.findIndex((agent) => agent.id === state.selectedId);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const next = Math.max(0, Math.min(index + (event.key === "ArrowDown" ? 1 : -1), agents.length - 1));
+      state.selectedId = agents[next] ? agents[next].id : null;
+      render();
+      return;
+    }
+    if (event.key === "Enter") { event.preventDefault(); if (state.selectedId) openEditor(state.selectedId); return; }
+    if (event.key === "n") { event.preventDefault(); newAgent(); return; }
+    return;
+  }
+
+  if (state.variant === "A") {
+    if (event.key === "m") { event.preventDefault(); openModel(); return; }
+    if (event.key === "p") { event.preventDefault(); openPermissions(); return; }
+  }
+  if (state.variant === "B") {
+    if (event.key === "Enter") { event.preventDefault(); wizardNext(); return; }
+  }
+  if (state.variant === "C") {
+    if (["1", "2", "3", "4"].includes(event.key)) { event.preventDefault(); setTab(["profile", "prompt", "permissions", "effective"][Number(event.key) - 1]); return; }
+  }
+});
+
+render();
+</script>
+</body>
+</html>
