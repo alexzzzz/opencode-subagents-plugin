@@ -1,0 +1,152 @@
+import { describe, expect, test } from "bun:test"
+import { applyAgentEdit, applyAgentRemove, assertOnlyIntendedChanges, diffPaths, parseJsoncStrict } from "../src/jsonc.ts"
+import type { AgentProfile } from "../src/types.ts"
+
+const base = `{
+  // Keep this comment.
+  "$schema": "https://opencode.ai/config.json",
+  "model": "anthropic/claude-sonnet-5-5",
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "system": "Old prompt",
+      "steps": 4,
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "ask" },
+      ],
+    },
+  },
+  "mcp": {
+    "servers": {},
+  },
+}
+`
+
+function profile(overrides: Partial<AgentProfile> = {}): AgentProfile {
+  return {
+    id: "reviewer",
+    description: "New description",
+    model: null,
+    system: "New prompt",
+    permissions: [{ action: "edit", resource: "*", effect: "allow" }],
+    ...overrides,
+  }
+}
+
+describe("targeted JSONC edits", () => {
+  test("preserves comments, trailing commas, unrelated settings, and advanced fields", () => {
+    const result = applyAgentEdit({
+      text: base,
+      profile: profile(),
+      originalId: "reviewer",
+      createMode: "subagent",
+    })
+    expect(result.text).toContain("// Keep this comment.")
+    expect(result.text).toContain('"$schema"')
+    expect(result.text).toContain('"steps": 4')
+    expect(result.text).toContain('"mcp"')
+    expect(result.text).toContain("New description")
+    expect(result.text).not.toContain("Old description")
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer.steps).toBe(4)
+    expect(parsed.agents.reviewer.description).toBe("New description")
+    expect(parsed.agents.reviewer.permissions).toEqual([{ action: "edit", resource: "*", effect: "allow" }])
+  })
+
+  test("removes the model property when inheriting and does not write permissions: []", () => {
+    const result = applyAgentEdit({
+      text: base,
+      profile: profile({ model: null, permissions: [] }),
+      originalId: "reviewer",
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer.model).toBeUndefined()
+    expect(parsed.agents.reviewer.permissions).toBeUndefined()
+  })
+
+  test("creates a new subagent entry without touching other agents", () => {
+    const result = applyAgentEdit({
+      text: base,
+      profile: profile({ id: "writer", description: "Writes docs" }),
+      originalId: null,
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.writer.mode).toBe("subagent")
+    expect(parsed.agents.writer.description).toBe("Writes docs")
+    expect(parsed.agents.reviewer.description).toBe("Old description")
+  })
+
+  test("renames an entry, preserves advanced fields, and updates exact subagent references", () => {
+    const text = `{
+  "permissions": [
+    { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+    { "action": "subagent", "resource": "other", "effect": "allow" },
+  ],
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "steps": 4,
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({ id: "critic" }),
+      originalId: "reviewer",
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer).toBeUndefined()
+    expect(parsed.agents.critic.steps).toBe(4)
+    expect(parsed.permissions[0].resource).toBe("critic")
+    expect(parsed.permissions[1].resource).toBe("other")
+  })
+
+  test("removes an entry and rejects a second removal", () => {
+    const result = applyAgentRemove({ text: base, id: "reviewer" })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer).toBeUndefined()
+    expect(parsed.mcp).toEqual({ servers: {} })
+    expect(() => applyAgentRemove({ text: result.text, id: "reviewer" })).toThrow()
+  })
+
+  test("preserves CRLF line endings where practical", () => {
+    const crlf = base.replaceAll("\n", "\r\n")
+    const result = applyAgentEdit({
+      text: crlf,
+      profile: profile(),
+      originalId: "reviewer",
+      createMode: "subagent",
+    })
+    expect(result.text).toContain("\r\n")
+  })
+
+  test("rejects parse errors instead of rewriting the document", () => {
+    expect(() =>
+      applyAgentEdit({
+        text: '{ "agents": { "reviewer": { "description": "x", } ',
+        profile: profile(),
+        originalId: "reviewer",
+        createMode: "subagent",
+      }),
+    ).toThrow(/parse error/i)
+  })
+})
+
+describe("semantic diff guard", () => {
+  test("reports only changed paths", () => {
+    expect(diffPaths({ a: 1, b: { c: 2 } }, { a: 1, b: { c: 3 } })).toEqual([["b", "c"]])
+    expect(diffPaths({ a: [1, 2] }, { a: [1, 3] })).toEqual([["a", 1]])
+  })
+
+  test("rejects an unexpected path", () => {
+    expect(() => assertOnlyIntendedChanges([["agents", "reviewer", "description"], ["model"]], [["agents", "reviewer"]], [])).toThrow(
+      /Unexpected document changes/,
+    )
+  })
+})

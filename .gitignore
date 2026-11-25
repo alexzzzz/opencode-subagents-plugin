@@ -1,2 +1,5 @@
 .worktrees/
 temp/
+node_modules/
+dist/
+native/build/

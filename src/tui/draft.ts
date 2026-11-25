@@ -1,0 +1,73 @@
+import { validateProfile, type ValidationIssue } from "../identity.ts"
+import type { AgentProfile, AgentState, ManagerSnapshot, PermissionRule } from "../types.ts"
+
+export type Draft = AgentProfile
+
+export function emptyDraft(): Draft {
+  return { id: "", description: "", model: null, system: "", permissions: [] }
+}
+
+export function draftFromAgent(agent: AgentState): Draft {
+  return {
+    id: agent.id,
+    description: agent.description,
+    model: agent.model,
+    system: agent.system,
+    permissions: agent.permissions.map(copyRule),
+  }
+}
+
+export function copyRule(rule: PermissionRule): PermissionRule {
+  return { action: rule.action, resource: rule.resource, effect: rule.effect }
+}
+
+export function draftEquals(left: Draft, right: Draft): boolean {
+  if (left.id !== right.id) return false
+  if (left.description !== right.description) return false
+  if (left.model !== right.model) return false
+  if (left.system !== right.system) return false
+  if (left.permissions.length !== right.permissions.length) return false
+  return left.permissions.every((rule, index) => {
+    const other = right.permissions[index]
+    return other !== undefined && rule.action === other.action && rule.resource === other.resource && rule.effect === other.effect
+  })
+}
+
+export function readOnlyReason(snapshot: ManagerSnapshot, agent: AgentState | null): string | null {
+  if (agent?.readOnlyReason) return agent.readOnlyReason
+  if (snapshot.config.readOnlyReason) return snapshot.config.readOnlyReason
+  if (!snapshot.native.available) return snapshot.native.error ?? "The native ReplaceFileW helper is unavailable."
+  return null
+}
+
+export function localIssues(
+  draft: Draft,
+  agent: AgentState | null,
+  snapshot: ManagerSnapshot,
+  availableModels: ReadonlySet<string>,
+): ValidationIssue[] {
+  const originalId = agent !== null && agent.sources.length > 0 ? agent.id : null
+  const existingIDs = snapshot.agents.flatMap((candidate) => candidate.sources.map((source) => source.id))
+  const issues = validateProfile(draft, { originalId, existingIDs })
+  if (draft.model !== null && !availableModels.has(draft.model)) {
+    issues.push({
+      field: "model",
+      message: "The stored model is not available. Choose an available model or Inherit parent model.",
+    })
+  }
+  if (readOnlyReason(snapshot, agent) !== null) {
+    issues.push({ field: "document", message: readOnlyReason(snapshot, agent)! })
+  }
+  return issues
+}
+
+export function issueFor(issues: readonly ValidationIssue[], field: ValidationIssue["field"]): string | null {
+  return issues.find((issue) => issue.field === field)?.message ?? null
+}
+
+export function defaultDraftID(snapshot: ManagerSnapshot): string {
+  const existing = new Set(snapshot.agents.map((agent) => agent.id.toLowerCase()))
+  let index = 1
+  while (existing.has(`new-agent-${index}`)) index++
+  return `new-agent-${index}`
+}

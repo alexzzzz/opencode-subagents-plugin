@@ -1,11 +1,60 @@
 # opencode-subagents-plugin
 
-An OpenCode V2 TUI plugin for managing global subagent profiles. The plugin creates, edits, resets, and deletes profiles, selects models, edits system prompts, and edits ordered permission rules.
+An OpenCode V2 TUI plugin for managing global subagent profiles. The plugin creates, edits, resets, and deletes profiles, selects models, edits system prompts, and edits ordered permission rules. It edits the owning global JSONC document in place, keeps comments and unrelated settings, and reports success only after the server confirms the configuration reload.
 
-Status: the implementation specification is complete. No plugin code has been written yet.
+Status: implemented on the `feat/subagent-manager` branch. The MVP targets a Windows x64 OpenCode server and loads from a private local plugin directory. It does not publish to a public registry.
 
 - Specification: [docs/spec/subagent-manager.md](docs/spec/subagent-manager.md)
 - Wayfinder map: [issue #1](https://github.com/alexzzzz/opencode-subagents-plugin/issues/1)
 - Domain terms: [GLOSSARY.md](GLOSSARY.md)
 
-The MVP targets a Windows x64 OpenCode server and loads from a private local plugin directory. It does not publish to a public registry.
+## Install
+
+Add the package directory to the global configuration:
+
+```jsonc
+{
+  "plugins": [
+    { "package": "G:/path/to/opencode-subagents-plugin" }
+  ]
+}
+```
+
+Restart OpenCode, open the command palette, and run the Subagent Manager command.
+
+## What it does
+
+- Lists built-in and custom agents with their kind, model, rule count, and read-only state.
+- Edits the ID, description, model, system prompt, and ordered permission rules.
+- Creates a new `opencode.jsonc` when no global JSON or JSONC source exists.
+- Resets a built-in override, or deletes a custom entry after typing its ID.
+- Shows a read-only effective preview that is explicitly an approximation.
+- Saves through a same-directory temporary file and `ReplaceFileW`, keeps the last three backups, and verifies content hashes, the DACL, and the host reload.
+
+## Read-only cases
+
+Save is disabled when any of these holds:
+
+- The platform is not Windows x64.
+- The native addon is missing, fails its SHA-256 check, or is blocked.
+- The agent is defined by more than one global source, by a Markdown file only, or by a V1-shaped entry.
+- The global configuration is not writable by the server process.
+
+The reason and the target path are shown in the dialog.
+
+## Native helper
+
+`native/replace-file.win32-x64.node` is an unsigned private build from `native/replace_file.cc`. Its SHA-256 is recorded in `native/replace-file.win32-x64.sha256` and verified at load time. The addon exposes only `writeTemporary`, `replaceFile`, and `sameDacl`; it calls `ReplaceFileW` with `dwReplaceFlags = 0` and returns exact Win32 error codes.
+
+Rebuild it with `bun run build:native`. The build needs Visual Studio C++ tools, Python, and `node-gyp`.
+
+## Development
+
+```sh
+bun install
+bun run verify      # typecheck and unit tests
+bun run build       # typecheck and bundle to dist/
+bun run build:native
+```
+
+Unit tests use temporary fixtures. They never touch the real global configuration. The TUI is checked by hand in a terminal at 120 and 80 columns.
