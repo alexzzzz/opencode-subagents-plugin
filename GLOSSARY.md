@@ -2,6 +2,8 @@
 
 **Agent ID**: The stable technical identifier of an agent, stored as the configuration key or Markdown path. It is also the only name OpenCode V2 exposes; there is no separate display name.
 
+**Global configuration**: The configuration of the connected OpenCode server. On a remote connection it lives on that server, not on the terminal user's machine.
+
 **Subagent profile**: A globally stored agent definition whose mode is `subagent`. It carries an agent ID, description, optional system prompt, model selection, and ordered permission rules.
 
 **Built-in override**: A configuration entry whose agent ID matches a bundled agent. It changes that agent through the normal merge rules rather than creating a second agent.
