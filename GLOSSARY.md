@@ -4,6 +4,10 @@
 
 **Global configuration**: The configuration of the connected OpenCode server. On a remote connection it lives on that server, not on the terminal user's machine.
 
+**Configuration source**: One global JSON or JSONC document, or one Markdown agent file, that contributes agent definitions.
+
+**Multi-source agent**: An agent ID defined by more than one configuration source. Scalar fields follow source precedence, while permission rules append across sources.
+
 **Subagent profile**: A globally stored agent definition whose mode is `subagent`. It carries an agent ID, description, optional system prompt, model selection, and ordered permission rules.
 
 **Built-in override**: A configuration entry whose agent ID matches a bundled agent. It changes that agent through the normal merge rules rather than creating a second agent.
