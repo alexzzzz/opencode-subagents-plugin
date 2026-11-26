@@ -1,3 +1,7 @@
+## Local references
+
+Plugin, TUI, and RPC shapes live in `docs/agents/opencode-v2-api.md`.
+
 ## Agent skills
 
 ### Issue tracker
