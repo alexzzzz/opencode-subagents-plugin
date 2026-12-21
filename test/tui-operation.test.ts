@@ -50,6 +50,24 @@ describe("operation request snapshots", () => {
     })
   })
 
+  test("save snapshot keeps the exact stored key from the owning source as the original ID", () => {
+    const original = agent({
+      id: "myagent",
+      sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 0, id: "MyAgent" }],
+    })
+    const draft = {
+      id: "myagent",
+      description: "Reviews changes carefully",
+      model: null,
+      system: "",
+      permissions: [],
+    }
+    const request = buildSaveRequest({ draft, agent: original, snapshot: snapshot() })
+
+    expect(request.originalId).toBe("MyAgent")
+    expect(request.profile.id).toBe("myagent")
+  })
+
   test("save snapshot uses the default target for a new agent", () => {
     const request = buildSaveRequest({
       draft: {

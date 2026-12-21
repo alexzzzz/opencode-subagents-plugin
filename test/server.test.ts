@@ -215,6 +215,87 @@ describe("server save orchestration", () => {
     expect(config.agents.reviewer?.steps).toBe(6)
   })
 
+  test("edits a differently-cased stored key in place without rewriting the key or references", async () => {
+    const text = `{
+  "permissions": [
+    { "action": "subagent", "resource": "MyAgent", "effect": "allow" },
+  ],
+  "agents": {
+    "MyAgent": {
+      "description": "Old description",
+      "mode": "subagent",
+      "steps": 4,
+    },
+  },
+}
+`
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const snapshot = await f.handlers.snapshot({})
+    const listed = snapshot.agents.find((agent) => agent.id === "myagent")
+    expect(listed?.sources[0]?.id).toBe("MyAgent")
+
+    const result = await f.handlers.save({
+      id: "myagent",
+      originalId: listed?.id ?? "myagent",
+      description: "Updated description",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    const config = readConfigObject(f.jsoncPath) as {
+      permissions: PermissionRule[]
+      agents: Record<string, { description?: string; steps?: number }>
+    }
+    expect(config.agents.MyAgent?.description).toBe("Updated description")
+    expect(config.agents.MyAgent?.steps).toBe(4)
+    expect(config.agents.myagent).toBeUndefined()
+    expect(config.permissions[0]?.resource).toBe("MyAgent")
+    expect(readFileSync(f.jsoncPath, "utf8")).toContain('"MyAgent"')
+  })
+
+  test("renames a differently-cased stored key and updates exact subagent references", async () => {
+    const text = `{
+  "permissions": [
+    { "action": "subagent", "resource": "MyAgent", "effect": "allow" },
+    { "action": "subagent", "resource": "other", "effect": "allow" },
+  ],
+  "agents": {
+    "MyAgent": {
+      "description": "Old description",
+      "mode": "subagent",
+    },
+  },
+}
+`
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const result = await f.handlers.save({
+      id: "critic",
+      originalId: "MyAgent",
+      description: "Critiques",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    const config = readConfigObject(f.jsoncPath) as {
+      permissions: PermissionRule[]
+      agents: Record<string, unknown>
+    }
+    expect(config.agents.MyAgent).toBeUndefined()
+    expect(config.agents.critic).toBeDefined()
+    expect(config.permissions[0]?.resource).toBe("critic")
+    expect(config.permissions[1]?.resource).toBe("other")
+  })
+
   test("renames into visible built-in IDs with their bundled mode", async () => {
     const cases = [
       { from: "general", fromMode: "subagent", to: "plan", expected: "primary" },

@@ -34,10 +34,20 @@ describe("agent identity", () => {
     expect(isValidNewAgentID("a".repeat(65))).toBe(false)
   })
 
-  test("keeps an existing non-conforming ID editable while unchanged", () => {
+  test("keeps an existing non-conforming ID editable while unchanged, ignoring letter case", () => {
     expect(isExistingAgentIDEditable("Reviewer_Name", "Reviewer_Name")).toBe(true)
+    expect(isExistingAgentIDEditable("reviewer_name", "Reviewer_Name")).toBe(true)
+    expect(isExistingAgentIDEditable("Reviewer_Name", "reviewer_name")).toBe(true)
     expect(isExistingAgentIDEditable("Reviewer_Name", null)).toBe(false)
     expect(isExistingAgentIDEditable("Other_Name", "Reviewer_Name")).toBe(false)
+  })
+
+  test("treats a case-insensitive match to the original ID as unchanged in validation", () => {
+    const unchanged = validateProfile(profile({ id: "reviewer_name" }), { originalId: "Reviewer_Name" })
+    expect(unchanged.some((issue) => issue.field === "id")).toBe(false)
+
+    const renamed = validateProfile(profile({ id: "other_name" }), { originalId: "Reviewer_Name" })
+    expect(renamed.some((issue) => issue.field === "id")).toBe(true)
   })
 
   test("rejects duplicate IDs case-insensitively but allows built-in overrides", () => {

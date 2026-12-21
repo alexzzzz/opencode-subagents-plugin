@@ -296,6 +296,56 @@ describe("targeted JSONC edits", () => {
     expect((parseJsoncStrict(intoPlan.text) as any).agents.plan.mode).toBe("primary")
   })
 
+  test("edits a differently-cased stored key in place and leaves references untouched", () => {
+    const text = `{
+  "permissions": [
+    { "action": "subagent", "resource": "MyAgent", "effect": "allow" },
+  ],
+  "agents": {
+    "MyAgent": {
+      "description": "Old description",
+      "mode": "all",
+      "steps": 4,
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({ id: "myagent", description: "Updated description" }),
+      originalId: "MyAgent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(result.targetKey).toBe("MyAgent")
+    expect(parsed.agents.MyAgent).toBeDefined()
+    expect(parsed.agents.myagent).toBeUndefined()
+    expect(parsed.agents.MyAgent.description).toBe("Updated description")
+    expect(parsed.agents.MyAgent.steps).toBe(4)
+    expect(parsed.agents.MyAgent.mode).toBe("all")
+    expect(parsed.permissions[0].resource).toBe("MyAgent")
+  })
+
+  test("treats a case-only ID difference as an in-place edit", () => {
+    const text = `{
+  "agents": {
+    "MyAgent": {
+      "description": "Old description",
+      "mode": "subagent",
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({ id: "myagent", description: "New description", system: "", permissions: [] }),
+      originalId: "MyAgent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.MyAgent.description).toBe("New description")
+    expect(parsed.agents.myagent).toBeUndefined()
+    expect(result.changedPaths).toEqual([["agents", "MyAgent", "description"]])
+  })
+
   test("preserves the stored mode and advanced fields on an in-place edit", () => {
     const text = `{
   "agents": {

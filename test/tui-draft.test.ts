@@ -69,6 +69,15 @@ describe("save confirmation decision", () => {
     expect(saveConfirmation(draft({ id: "general" }), override)).toBeNull()
   })
 
+  test("does not confirm a case-only ID difference as a rename", () => {
+    const stored = agent({
+      id: "myagent",
+      sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 0, id: "MyAgent" }],
+    })
+    expect(saveConfirmation(draft({ id: "myagent" }), stored)).toBeNull()
+    expect(saveConfirmation(draft({ id: "MyAgent" }), stored)).toBeNull()
+  })
+
   test("confirms renaming an existing profile without a built-in target", () => {
     expect(saveConfirmation(draft({ id: "critic" }), agent())).toEqual({ builtInTarget: false, rename: true })
   })
