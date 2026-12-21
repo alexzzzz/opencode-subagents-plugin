@@ -1,7 +1,15 @@
 import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { formatModelRef, ownedAgentID, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
+import {
+  DUPLICATE_AGENT_ID_MESSAGE,
+  existingAgentIDs,
+  formatModelRef,
+  ownedAgentID,
+  parseModelRef,
+  validateProfile,
+  type ValidationIssue,
+} from "./identity.ts"
 import { FileReadError, readFileWithRetry, type FileReadOptions } from "./file-read.ts"
 import { sha256Bytes } from "./hash.ts"
 import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native.ts"
@@ -518,6 +526,9 @@ async function prepareEdit(
     return validationFailure(input.targetPath, `Agent "${input.originalId}" was not found.`)
   }
   if (existing !== null) {
+    if (input.originalId === null && existing.sources.length === 0 && !existing.builtIn) {
+      return validationFailure(input.targetPath, DUPLICATE_AGENT_ID_MESSAGE)
+    }
     if (existing.readOnlyReason !== null) {
       return { status: "not-ready", result: { status: "read-only", path: input.targetPath, reason: existing.readOnlyReason } }
     }
@@ -559,7 +570,7 @@ async function prepareEdit(
     }
   }
 
-  const existingIDs = snapshot.agents.flatMap((agent) => agent.sources.map((source) => source.id))
+  const existingIDs = existingAgentIDs(snapshot.agents)
   const issues = validateProfile(input.profile, { originalId: input.originalId, existingIDs })
   const modelIssue = await validateModel(ctx, input.profile.model)
   if (modelIssue !== null) issues.push({ field: "model", message: modelIssue })
