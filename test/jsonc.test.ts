@@ -86,6 +86,33 @@ describe("targeted JSONC edits", () => {
     expect(parsed.agents.reviewer.description).toBe("Old description")
   })
 
+  test("creates build and plan overrides with the bundled primary mode", () => {
+    const build = applyAgentEdit({
+      text: base,
+      profile: profile({ id: "build", description: "Overrides build" }),
+      originalId: null,
+    })
+    expect((parseJsoncStrict(build.text) as any).agents.build.mode).toBe("primary")
+
+    const plan = applyAgentEdit({
+      text: base,
+      profile: profile({ id: "plan", description: "Overrides plan" }),
+      originalId: null,
+    })
+    expect((parseJsoncStrict(plan.text) as any).agents.plan.mode).toBe("primary")
+  })
+
+  test("creates general, explore, and custom profiles with subagent mode", () => {
+    for (const id of ["general", "explore", "writer"]) {
+      const result = applyAgentEdit({
+        text: base,
+        profile: profile({ id, description: `Creates ${id}` }),
+        originalId: null,
+      })
+      expect((parseJsoncStrict(result.text) as any).agents[id].mode).toBe("subagent")
+    }
+  })
+
   test("leaves the system key absent when adding a rule to an entry that has none", () => {
     const text = `{
   "agents": {
@@ -225,6 +252,85 @@ describe("targeted JSONC edits", () => {
     expect(parsed.agents.critic.steps).toBe(4)
     expect(parsed.permissions[0].resource).toBe("critic")
     expect(parsed.permissions[1].resource).toBe("other")
+  })
+
+  test("derives mode from the target ID when renaming out of and into built-in IDs", () => {
+    const buildText = `{
+  "agents": {
+    "build": {
+      "description": "Old build override",
+      "mode": "primary",
+      "steps": 6,
+    },
+  },
+}
+`
+    const away = applyAgentEdit({
+      text: buildText,
+      profile: profile({ id: "reviewer", description: "Custom build-derived agent" }),
+      originalId: "build",
+    })
+    const awayParsed = parseJsoncStrict(away.text) as any
+    expect(awayParsed.agents.reviewer.mode).toBe("subagent")
+    expect(awayParsed.agents.reviewer.steps).toBe(6)
+
+    const generalText = `{
+  "agents": {
+    "general": {
+      "description": "General override",
+      "mode": "subagent",
+    },
+  },
+}
+`
+    const intoBuild = applyAgentEdit({
+      text: generalText,
+      profile: profile({ id: "build", description: "Override build" }),
+      originalId: "general",
+    })
+    expect((parseJsoncStrict(intoBuild.text) as any).agents.build.mode).toBe("primary")
+
+    const customText = `{
+  "agents": {
+    "reviewer": {
+      "description": "Custom reviewer",
+      "mode": "subagent",
+    },
+  },
+}
+`
+    const intoPlan = applyAgentEdit({
+      text: customText,
+      profile: profile({ id: "plan", description: "Override plan" }),
+      originalId: "reviewer",
+    })
+    expect((parseJsoncStrict(intoPlan.text) as any).agents.plan.mode).toBe("primary")
+  })
+
+  test("preserves the stored mode and advanced fields on an in-place edit", () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "all",
+      "steps": 7,
+      "color": "blue",
+      "hidden": false,
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({ id: "reviewer", description: "Updated description" }),
+      originalId: "reviewer",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer.mode).toBe("all")
+    expect(parsed.agents.reviewer.steps).toBe(7)
+    expect(parsed.agents.reviewer.color).toBe("blue")
+    expect(parsed.agents.reviewer.hidden).toBe(false)
+    expect(parsed.agents.reviewer.description).toBe("Updated description")
   })
 
   test("removes an entry and rejects a second removal", () => {

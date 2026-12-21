@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { builtinMode, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
+import { parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
 import { sha256File } from "./hash.ts"
 import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native.ts"
 import {
@@ -152,7 +152,6 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
         baseHash: prepared.baseHash,
         profile,
         originalId: prepared.persistOriginalId,
-        createMode: prepared.createMode,
         updateReferences:
           prepared.persistOriginalId !== null && prepared.persistOriginalId.toLowerCase() !== input.id.toLowerCase(),
       },
@@ -368,7 +367,6 @@ type PreparedEdit =
       status: "ready"
       targetPath: string
       baseHash: string | null
-      createMode: "subagent" | "primary"
       persistOriginalId: string | null
       agent: AgentState | null
     }
@@ -476,7 +474,6 @@ async function prepareEdit(
     status: "ready",
     targetPath: input.targetPath,
     baseHash: input.baseHash,
-    createMode: builtinMode(input.profile.id),
     persistOriginalId: existing !== null && existing.sources.length > 0 ? existing.id : null,
     agent: existing,
   }
