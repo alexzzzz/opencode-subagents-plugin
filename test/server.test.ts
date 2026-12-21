@@ -1689,3 +1689,334 @@ describe("server reload verification", () => {
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 })
+
+describe("server recheck after unconfirmed operations", () => {
+  test("confirms an unconfirmed save against its saved intent with the descriptor path, hash, and backup", async () => {
+    const text =
+      JSON.stringify(
+        {
+          agents: {
+            reviewer: {
+              description: "Reviews",
+              mode: "subagent",
+              model: "anthropic/claude",
+              system: "Old prompt",
+              permissions: [{ action: "edit", resource: "*", effect: "ask" }],
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("reload-unconfirmed")
+    if (result.status !== "reload-unconfirmed") return
+    const hashAfterSave = sha256Text(readFileSync(f.jsoncPath, "utf8"))
+    expect(result.path).toBe(f.jsoncPath)
+    expect(result.hash).toBe(hashAfterSave)
+    expect(result.backupPath).not.toBeNull()
+    expect(result.recheck).toEqual({
+      kind: "save",
+      agentId: "reviewer",
+      saved: {
+        description: "Reviews",
+        model: null,
+        system: "",
+        permissions: [],
+      },
+      before: {
+        effective: {
+          id: "reviewer",
+          description: "Reviews",
+          model: "anthropic/claude",
+          system: "Old prompt",
+          mode: "subagent",
+          hidden: false,
+          permissions: [{ action: "edit", resource: "*", effect: "ask" }],
+        },
+        owned: {
+          description: "Reviews",
+          model: "anthropic/claude",
+          system: "Old prompt",
+          permissions: [{ action: "edit", resource: "*", effect: "ask" }],
+        },
+      },
+      path: f.jsoncPath,
+      hash: hashAfterSave,
+      backupPath: result.backupPath,
+      removed: false,
+    })
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+
+    const stale = await f.handlers.recheck({ descriptor: result.recheck })
+    expect(stale.status).toBe("reload-unconfirmed")
+    if (stale.status === "reload-unconfirmed") {
+      expect(stale.path).toBe(result.path)
+      expect(stale.hash).toBe(result.hash)
+      expect(stale.backupPath).toBe(result.backupPath)
+      expect(stale.recheck).toEqual(result.recheck)
+    }
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+
+    f.host.setAgent({
+      id: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      mode: "subagent",
+      hidden: false,
+      permissions: [],
+    })
+    const confirmed = await f.handlers.recheck({ descriptor: result.recheck })
+    expect(confirmed.status).toBe("saved")
+    if (confirmed.status !== "saved") return
+    expect(confirmed.path).toBe(result.path)
+    expect(confirmed.hash).toBe(result.hash)
+    expect(confirmed.backupPath).toBe(result.backupPath)
+    expect(confirmed.masked).toBe(false)
+    expect(confirmed.effective?.system).toBe("")
+    expect(confirmed.effective?.model).toBeNull()
+    expect(confirmed.effective?.permissions).toEqual([])
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("records absent system ownership in an unconfirmed save descriptor", async () => {
+    const f = await fixture({ onReload: () => {}, reloadTiming: fastReloadTiming() })
+    const result = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes docs",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: null,
+    })
+
+    expect(result.status).toBe("reload-unconfirmed")
+    if (result.status !== "reload-unconfirmed") return
+    expect(result.recheck.kind).toBe("save")
+    if (result.recheck.kind !== "save") return
+    expect(result.recheck.saved.system).toBeNull()
+    expect(result.recheck.before).toEqual({ effective: null, owned: null })
+    expect(result.backupPath).toBeNull()
+
+    f.host.setAgent({ id: "writer", description: "Writes docs", model: null, system: null, mode: "subagent", hidden: false, permissions: [] })
+    const confirmed = await f.handlers.recheck({ descriptor: result.recheck })
+    expect(confirmed.status).toBe("saved")
+    if (confirmed.status !== "saved") return
+    expect(confirmed.path).toBe(result.recheck.path)
+    expect(confirmed.hash).toBe(result.recheck.hash)
+    expect(confirmed.backupPath).toBeNull()
+    expect(confirmed.effective?.system).toBeNull()
+  })
+
+  test("confirms an unconfirmed custom-agent removal when the agent is gone", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } }, null, 2) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const removed = await f.handlers.remove({
+      id: "reviewer",
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(removed.status).toBe("reload-unconfirmed")
+    if (removed.status !== "reload-unconfirmed") return
+    const expectedHash = sha256Text(readFileSync(f.jsoncPath, "utf8"))
+    expect(removed.backupPath).not.toBeNull()
+    expect(removed.recheck).toEqual({
+      kind: "remove",
+      agentId: "reviewer",
+      saved: null,
+      before: {
+        effective: {
+          id: "reviewer",
+          description: "Reviews",
+          model: null,
+          system: null,
+          mode: "subagent",
+          hidden: false,
+          permissions: [],
+        },
+        owned: {
+          description: "Reviews",
+          model: null,
+          system: null,
+          permissions: [],
+        },
+      },
+      path: f.jsoncPath,
+      hash: expectedHash,
+      backupPath: removed.backupPath,
+      removed: true,
+    })
+
+    const stale = await f.handlers.recheck({ descriptor: removed.recheck })
+    expect(stale.status).toBe("reload-unconfirmed")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+
+    f.host.removeAgent("reviewer")
+    const confirmed = await f.handlers.recheck({ descriptor: removed.recheck })
+    expect(confirmed.status).toBe("saved")
+    if (confirmed.status !== "saved") return
+    expect(confirmed.path).toBe(f.jsoncPath)
+    expect(confirmed.hash).toBe(expectedHash)
+    expect(confirmed.backupPath).toBe(removed.backupPath)
+    expect(confirmed.effective).toBeNull()
+    expect(confirmed.masked).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("confirms an unconfirmed built-in reset against the pre-reset effective state", async () => {
+    const text =
+      JSON.stringify(
+        {
+          agents: {
+            general: {
+              description: "General",
+              mode: "subagent",
+              system: "",
+              model: null,
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        {
+          id: "general",
+          description: "General",
+          mode: "subagent",
+          hidden: false,
+          system: "Bundled prompt",
+          model: { providerID: "anthropic", id: "claude" },
+          permissions: [],
+        },
+      ],
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const removed = await f.handlers.remove({
+      id: "general",
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(removed.status).toBe("reload-unconfirmed")
+    if (removed.status !== "reload-unconfirmed") return
+    const expectedHash = sha256Text(readFileSync(f.jsoncPath, "utf8"))
+    expect(removed.recheck.kind).toBe("remove")
+    expect(removed.recheck.removed).toBe(true)
+    expect(removed.recheck.before.effective?.system).toBe("")
+    expect(removed.recheck.before.effective?.model).toBeNull()
+    expect(removed.recheck.path).toBe(f.jsoncPath)
+    expect(removed.recheck.hash).toBe(expectedHash)
+    expect(removed.recheck.backupPath).toBe(removed.backupPath)
+
+    const stale = await f.handlers.recheck({ descriptor: removed.recheck })
+    expect(stale.status).toBe("reload-unconfirmed")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+
+    f.host.onReload = null
+    const confirmed = await f.handlers.recheck({ descriptor: removed.recheck })
+    expect(confirmed.status).toBe("saved")
+    if (confirmed.status !== "saved") return
+    expect(confirmed.path).toBe(f.jsoncPath)
+    expect(confirmed.hash).toBe(expectedHash)
+    expect(confirmed.backupPath).toBe(removed.backupPath)
+    expect(confirmed.masked).toBe(false)
+    expect(confirmed.effective?.system).toBe("Bundled prompt")
+    expect(confirmed.effective?.model).toBe("anthropic/claude")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("returns structured failures for invalid recheck descriptors", async () => {
+    const f = await fixture()
+    const saveDescriptor = {
+      kind: "save",
+      agentId: "reviewer",
+      saved: { description: "Reviews", model: null, system: null, permissions: [] },
+      before: { effective: null, owned: null },
+      path: f.jsoncPath,
+      hash: "hash",
+      backupPath: null,
+      removed: false,
+    }
+    const invalidInputs: unknown[] = [
+      {},
+      { descriptor: { ...saveDescriptor, hash: "" } },
+      { descriptor: { ...saveDescriptor, removed: true } },
+      { descriptor: { ...saveDescriptor, kind: "remove" } },
+      { descriptor: { ...saveDescriptor, before: { effective: null } } },
+    ]
+    for (const input of invalidInputs) {
+      const result = await f.handlers.recheck(input as never)
+      expect(result.status).toBe("failed")
+      if (result.status !== "failed") continue
+      expect(result.stage).toBe("recheck")
+      expect(result.message).toContain("Invalid recheck descriptor")
+    }
+    expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("returns a structured failure when recheck verification throws", async () => {
+    const text =
+      JSON.stringify(
+        { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Old prompt" } } },
+        null,
+        2,
+      ) + "\n"
+    const timing = fastReloadTiming()
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: timing,
+    })
+    const saved = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+    expect(saved.status).toBe("reload-unconfirmed")
+    if (saved.status !== "reload-unconfirmed") return
+
+    timing.sleep = async () => {
+      throw new Error("recheck transport failed")
+    }
+    const result = await f.handlers.recheck({ descriptor: saved.recheck })
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("recheck")
+    expect(result.path).toBe(saved.recheck.path)
+    expect(result.message).toContain("recheck transport failed")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+})

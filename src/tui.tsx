@@ -3,7 +3,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import type { KeyEvent, TextareaRenderable } from "@opentui/core"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { SubagentManagerRpc } from "./rpc.ts"
-import type { SaveResult, SnapshotOutput } from "./rpc.ts"
+import type { RecheckDescriptor, SaveResult, SnapshotOutput } from "./rpc.ts"
 import type { EffectiveAgent, PermissionRule } from "./types.ts"
 import {
   defaultDraftID,
@@ -95,7 +95,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   const [confirmText, setConfirmText] = createSignal("")
   const [conflictMessage, setConflictMessage] = createSignal<string | null>(null)
   const [failureMessage, setFailureMessage] = createSignal<string | null>(null)
-  const [unconfirmedID, setUnconfirmedID] = createSignal<string | null>(null)
+  const [unconfirmedDescriptor, setUnconfirmedDescriptor] = createSignal<RecheckDescriptor | null>(null)
   const [modelSearch, setModelSearch] = createSignal("")
   const [modelIndex, setModelIndex] = createSignal(0)
   const [permRules, setPermRules] = createSignal<PermissionRule[]>([])
@@ -141,8 +141,13 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   const canRetryFromFailure = createMemo(() => view() === "failure" && canSave())
   const failureHint = createMemo(() => {
     const base = "The target was left unchanged or is recoverable from its protected backup."
-    if (canRetryFromFailure()) return `${base} Press Ctrl+S to retry after fixing the cause, or Esc to close this message.`
+    const recheckHint = unconfirmedDescriptor() !== null ? "r to retry reload verification" : ""
+    if (canRetryFromFailure()) {
+      const actions = recheckHint ? `Ctrl+S to retry the save, ${recheckHint}` : "Ctrl+S to retry after fixing the cause"
+      return `${base} Press ${actions}, or Esc to close this message.`
+    }
     if (busy()) return base
+    if (recheckHint) return `${base} Press ${recheckHint}, or Esc to close this message.`
     return `${base} Press Esc to close this message.`
   })
   const visibleAgents = createMemo(() => agents().slice(listOffset(), listOffset() + listRows()))
@@ -412,7 +417,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
         variant: result.warning ? "warning" : "success",
       })
       setStatus(result.warning ?? "Saved.")
-      setUnconfirmedID(null)
+      setUnconfirmedDescriptor(null)
       void refresh(request.agentId)
       setMode("browse")
       setFocus("list")
@@ -430,7 +435,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       return
     }
     if (result.status === "reload-unconfirmed") {
-      setUnconfirmedID(request.agentId)
+      setUnconfirmedDescriptor(result.recheck)
       setStatus("Saved, reload unconfirmed. Press r to retry reload verification.")
       context.ui.toast.show({
         title: "Subagent Manager",
@@ -447,22 +452,38 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
 
   async function recheck() {
     if (busy()) return
-    const id = unconfirmedID()
-    if (id === null) return
+    const descriptor = unconfirmedDescriptor()
+    if (descriptor === null) return
     setBusy(true)
+    setStatus("Rechecking reload…")
     try {
-      const result = await rpc.recheck({ id })
+      const result = await rpc.recheck({ descriptor })
       if (result.status === "saved") {
-        setUnconfirmedID(null)
-        setStatus("Reload confirmed.")
-        context.ui.toast.show({ message: "Reload confirmed.", variant: "success" })
-        void refresh(id)
+        setUnconfirmedDescriptor(null)
+        const message = result.warning ?? "Reload confirmed."
+        setStatus(message)
+        context.ui.toast.show({
+          title: "Subagent Manager",
+          message,
+          variant: result.warning ? "warning" : "success",
+        })
+        void refresh(descriptor.agentId)
       } else if (result.status === "reload-unconfirmed") {
         setStatus(result.message)
-        context.ui.toast.show({ message: result.message, variant: "warning" })
+        context.ui.toast.show({ title: "Subagent Manager", message: result.message, variant: "warning" })
+      } else if (result.status === "conflict") {
+        setFailureMessage(result.message)
+        setView("failure")
+      } else if (result.status === "read-only") {
+        setFailureMessage(result.reason)
+        setView("failure")
       } else {
-        setStatus("Reload is still unconfirmed.")
+        setFailureMessage(`${result.stage}: ${result.message}`)
+        setView("failure")
       }
+    } catch (error) {
+      setFailureMessage(error instanceof Error ? error.message : String(error))
+      setView("failure")
     } finally {
       setBusy(false)
     }
@@ -811,7 +832,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       {
         id: "subagents.manager.reload",
         bind: "r",
-        enabled: () => !busy() && (view() === "conflict" || unconfirmedID() !== null),
+        enabled: () => !busy() && (view() === "conflict" || unconfirmedDescriptor() !== null),
         run: () => {
           if (view() === "conflict") reloadAfterConflict()
           else void recheck()
@@ -915,7 +936,13 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       if (view() === "confirm") return "Type the agent ID, then Enter · Esc cancel"
       if (view() === "discard") return "Enter discard draft · Esc keep editing"
       if (view() === "conflict") return "r reload and discard draft · Esc keep draft"
-      if (view() === "failure") return canRetryFromFailure() ? "Esc close message · Ctrl+S retry save" : "Esc close message"
+      if (view() === "failure") {
+        const keys: string[] = []
+        if (canRetryFromFailure()) keys.push("Ctrl+S retry save")
+        if (unconfirmedDescriptor() !== null) keys.push("r retry reload")
+        keys.push("Esc close message")
+        return keys.join(" · ")
+      }
       if (focus() === "list") return narrow() ? "↑↓ · Enter · n · Esc" : "↑↓ move · Enter open · n new · Esc close"
       return narrow() ? "Tab · ^S save · Esc" : "Tab next · m model · p permissions · Ctrl+S save · Esc cancel"
     })
