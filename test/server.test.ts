@@ -465,6 +465,47 @@ describe("server validation and conflicts", () => {
     expect(existsSync(f.jsoncPath)).toBe(false)
   })
 
+  test("rejects hidden built-in Agent IDs for new profiles and renames", async () => {
+    const empty = await fixture()
+    const created = await empty.handlers.save({
+      id: "summary",
+      originalId: null,
+      description: "Summary override",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: empty.defaultPath,
+      baseHash: null,
+    })
+    expect(created.status).toBe("failed")
+    if (created.status === "failed") {
+      expect(created.stage).toBe("validation")
+      expect(created.message.toLowerCase()).toContain("hidden")
+    }
+    expect(existsSync(empty.jsoncPath)).toBe(false)
+
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    for (const hidden of ["title", "summary", "compaction"]) {
+      const renamed = await f.handlers.save({
+        id: hidden,
+        originalId: "reviewer",
+        description: "Reviews",
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.jsoncPath,
+        baseHash: sha256Text(text),
+      })
+      expect(renamed.status).toBe("failed")
+      if (renamed.status === "failed") {
+        expect(renamed.stage).toBe("validation")
+        expect(renamed.message.toLowerCase()).toContain("hidden")
+      }
+    }
+    expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+  })
+
   test("rejects an invalid or unavailable model", async () => {
     const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
     const f = await fixture({ files: { "opencode.jsonc": text } })
@@ -999,6 +1040,48 @@ describe("server read-only states", () => {
       path: f.defaultPath,
       reason: "No global override exists to reset.",
     })
+    const mismatched = await f.handlers.remove({ id: "general", targetPath: f.jsonPath, baseHash: "stale" })
+    expect(mismatched).toEqual({
+      status: "read-only",
+      path: f.jsonPath,
+      reason: "No global override exists to reset.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses removal of an effective-only custom agent with a read-only result", async () => {
+    const f = await fixture({
+      agents: [{ id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false }],
+    })
+
+    const snapshot = await f.handlers.snapshot({})
+    const proj = snapshot.agents.find((agent) => agent.id === "proj")
+    expect(proj?.sources).toEqual([])
+    expect(proj?.target).toBeNull()
+    expect(proj?.editable).toBe(false)
+    expect(proj?.readOnlyReason).toContain("no global JSON or JSONC source")
+
+    const removed = await f.handlers.remove({ id: "proj", targetPath: f.defaultPath, baseHash: null })
+    expect(removed.status).toBe("read-only")
+    if (removed.status === "read-only") {
+      expect(removed.reason).toContain("no global JSON or JSONC source")
+    }
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("keeps a built-in without a global override editable while refusing removal", async () => {
+    const f = await fixture({
+      agents: [{ id: "general", description: "General", mode: "subagent", hidden: false }],
+    })
+
+    const snapshot = await f.handlers.snapshot({})
+    const general = snapshot.agents.find((agent) => agent.id === "general")
+    expect(general?.sources).toEqual([])
+    expect(general?.target).toEqual({ path: f.defaultPath, exists: false, hash: null })
+    expect(general?.editable).toBe(true)
+    expect(general?.readOnlyReason).toBeNull()
   })
 })
 

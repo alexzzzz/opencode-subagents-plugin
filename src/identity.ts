@@ -62,6 +62,7 @@ export function validateProfile(profile: AgentProfile, options: ValidateProfileO
   const issues: ValidationIssue[] = []
   const originalId = options.originalId ?? null
   const id = profile.id
+  const unchangedExisting = originalId !== null && id.toLowerCase() === originalId.toLowerCase()
 
   if (id.trim() === "") {
     issues.push({ field: "id", message: "Agent ID is required." })
@@ -71,6 +72,13 @@ export function validateProfile(profile: AgentProfile, options: ValidateProfileO
     issues.push({
       field: "id",
       message: "Use lower-case kebab-case: a letter first, then letters, digits, or hyphens, at most 64 characters.",
+    })
+  }
+
+  if (!unchangedExisting && isHiddenBuiltinAgentID(id)) {
+    issues.push({
+      field: "id",
+      message: "Hidden built-in Agent IDs (title, summary, compaction) cannot be created or renamed to.",
     })
   }
 

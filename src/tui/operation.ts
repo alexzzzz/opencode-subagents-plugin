@@ -1,7 +1,7 @@
 import type { AgentState, SnapshotOutput } from "../rpc.ts"
 import { ownedAgentID } from "../identity.ts"
 import type { AgentProfile, PermissionRule } from "../types.ts"
-import { copyRule, type Draft } from "./draft.ts"
+import { copyRule, canRemoveAgent, type Draft } from "./draft.ts"
 
 export type SaveOperation = Readonly<{
   kind: "save"
@@ -51,7 +51,7 @@ export function buildSaveRequest(input: {
 }
 
 export function buildRemoveRequest(agent: AgentState): RemoveOperation | null {
-  if (agent.target === null) return null
+  if (!canRemoveAgent(agent) || agent.target === null) return null
   return Object.freeze({
     kind: "remove",
     agentId: agent.id,

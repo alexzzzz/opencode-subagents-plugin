@@ -88,6 +88,21 @@ describe("agent identity", () => {
     expect(permissionKey(rule)).toBe(permissionKey({ ...rule }))
   })
 
+  test("rejects hidden built-in Agent IDs for new IDs and renames", () => {
+    for (const hidden of ["title", "summary", "compaction"]) {
+      const created = validateProfile(profile({ id: hidden }), { originalId: null })
+      expect(created.some((issue) => issue.field === "id" && issue.message.toLowerCase().includes("hidden"))).toBe(true)
+
+      const renamed = validateProfile(profile({ id: hidden }), { originalId: "reviewer" })
+      expect(renamed.some((issue) => issue.field === "id" && issue.message.toLowerCase().includes("hidden"))).toBe(true)
+    }
+  })
+
+  test("keeps an unchanged existing hidden ID allowed by validation", () => {
+    const unchanged = validateProfile(profile({ id: "summary" }), { originalId: "summary" })
+    expect(unchanged.some((issue) => issue.field === "id")).toBe(false)
+  })
+
   test("maps built-in modes and hidden IDs", () => {
     expect(builtinMode("build")).toBe("primary")
     expect(builtinMode("general")).toBe("subagent")
