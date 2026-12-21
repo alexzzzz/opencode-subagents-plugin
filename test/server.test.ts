@@ -11,6 +11,7 @@ import {
 } from "./helpers/server.ts"
 import { listBackups } from "../src/backups.ts"
 import { sha256Text } from "../src/hash.ts"
+import { NO_GLOBAL_SOURCE_REASON } from "../src/sources.ts"
 import type { ReloadWaitOptions } from "../src/reload.ts"
 import type { PermissionRule } from "../src/types.ts"
 
@@ -440,6 +441,133 @@ describe("server validation and conflicts", () => {
     expect(result.stage).toBe("validation")
     expect(result.message).toContain("An agent with this ID already exists.")
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+  })
+
+  test("rejects creating a profile with the Agent ID of an effective-only project or system agent", async () => {
+    const f = await fixture({
+      agents: [
+        { id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false },
+        { id: "sys", description: "System agent", system: "System prompt", mode: "subagent", hidden: false },
+      ],
+    })
+    for (const id of ["proj", "sys"]) {
+      const result = await f.handlers.save({
+        id,
+        originalId: null,
+        description: "Shadowing profile",
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.defaultPath,
+        baseHash: null,
+      })
+
+      expect(result.status).toBe("failed")
+      if (result.status !== "failed") continue
+      expect(result.stage).toBe("validation")
+      expect(result.message).toContain("An agent with this ID already exists.")
+      expect(existsSync(f.jsoncPath)).toBe(false)
+      expect(readdirSync(f.configDir)).toEqual([])
+      expect(f.host.reloadCalls).toBe(0)
+      expect(f.host.activeEventSubscriptions()).toBe(0)
+    }
+  })
+
+  test("rejects renaming a global profile onto the Agent ID of an effective-only project or system agent", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        { id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false },
+        { id: "sys", description: "System agent", system: "System prompt", mode: "subagent", hidden: false },
+      ],
+    })
+    for (const id of ["proj", "sys"]) {
+      const result = await f.handlers.save({
+        id,
+        originalId: "reviewer",
+        description: "Reviews",
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.jsoncPath,
+        baseHash: sha256Text(text),
+      })
+
+      expect(result.status).toBe("failed")
+      if (result.status !== "failed") continue
+      expect(result.stage).toBe("validation")
+      expect(result.message).toContain("An agent with this ID already exists.")
+      expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+      expect(readdirSync(f.configDir)).toEqual(["opencode.jsonc"])
+      expect(f.host.reloadCalls).toBe(0)
+      expect(f.host.activeEventSubscriptions()).toBe(0)
+    }
+  })
+
+  test("keeps an effective-only agent read-only with the no-global-source reason when saving it directly", async () => {
+    const f = await fixture({
+      agents: [{ id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false }],
+    })
+
+    const snapshot = await f.handlers.snapshot({})
+    const proj = snapshot.agents.find((agent) => agent.id === "proj")
+    expect(proj?.sources).toEqual([])
+    expect(proj?.target).toBeNull()
+    expect(proj?.editable).toBe(false)
+    expect(proj?.readOnlyReason).toBe(NO_GLOBAL_SOURCE_REASON)
+
+    const edited = await f.handlers.save({
+      id: "proj",
+      originalId: "proj",
+      description: "Changed",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: null,
+    })
+    expect(edited).toEqual({ status: "read-only", path: f.defaultPath, reason: NO_GLOBAL_SOURCE_REASON })
+
+    const renamed = await f.handlers.save({
+      id: "renamed",
+      originalId: "proj",
+      description: "Changed",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: null,
+    })
+    expect(renamed).toEqual({ status: "read-only", path: f.defaultPath, reason: NO_GLOBAL_SOURCE_REASON })
+
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(readdirSync(f.configDir)).toEqual([])
+    expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("keeps visible built-in overrides available when an effective-only agent exists", async () => {
+    const f = await fixture({
+      agents: [
+        { id: "general", description: "General", mode: "subagent", hidden: false },
+        { id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false },
+      ],
+    })
+    const created = await f.handlers.save({
+      id: "general",
+      originalId: null,
+      description: "Overrides general",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: null,
+    })
+    expect(created.status).toBe("saved")
+    if (created.status !== "saved") return
+    const config = readConfigObject(f.jsoncPath) as { agents: Record<string, { mode?: string }> }
+    expect(config.agents.general?.mode).toBe("subagent")
   })
 
   test("rejects invalid IDs, descriptions, and duplicate permission rules", async () => {

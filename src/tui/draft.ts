@@ -1,4 +1,4 @@
-import { isBuiltinAgentID, ownedAgentID, validateProfile, type ValidationIssue } from "../identity.ts"
+import { existingAgentIDs, isBuiltinAgentID, ownedAgentID, validateProfile, type ValidationIssue } from "../identity.ts"
 import type { AgentState, SnapshotOutput, SourceRef } from "../rpc.ts"
 import type { AgentProfile, PermissionRule } from "../types.ts"
 
@@ -93,8 +93,9 @@ export function localIssues(
   snapshot: SnapshotOutput,
   availableModels: ReadonlySet<string>,
 ): ValidationIssue[] {
-  const originalId = ownedAgentID(agent)
-  const existingIDs = snapshot.agents.flatMap((candidate) => candidate.sources.map((source) => source.id))
+  // An effective-only agent has no owned global key, but its own listed ID is not a duplicate of itself.
+  const originalId = ownedAgentID(agent) ?? agent?.id ?? null
+  const existingIDs = existingAgentIDs(snapshot.agents)
   const issues = validateProfile(draft, { originalId, existingIDs })
   if (draft.model !== null && !availableModels.has(draft.model)) {
     issues.push({
