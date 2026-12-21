@@ -1,6 +1,6 @@
 {
   "name": "@alexzzzz/opencode-subagents-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "OpenCode V2 TUI plugin for managing global subagent profiles",
   "type": "module",
   "license": "MIT",
