@@ -36,9 +36,47 @@ export async function listBackups(targetPath: string): Promise<string[]> {
   }
 }
 
-export async function pruneBackups(targetPath: string, keep = 3): Promise<string[]> {
+export async function pruneBackups(targetPath: string, keep = 3, protectedPath: string | null = null): Promise<string[]> {
   const backups = await listBackups(targetPath)
-  const excess = backups.slice(0, Math.max(0, backups.length - keep))
+  if (backups.length === 0) return []
+  const entries = await Promise.all(
+    backups.map(async (backup) => {
+      try {
+        const info = await stat(backup)
+        return { backup, mtimeMs: info.mtimeMs }
+      } catch {
+        return { backup, mtimeMs: -Infinity }
+      }
+    }),
+  )
+  entries.sort((left, right) => {
+    if (right.mtimeMs !== left.mtimeMs) return right.mtimeMs - left.mtimeMs
+    const leftName = path.basename(left.backup)
+    const rightName = path.basename(right.backup)
+    if (rightName > leftName) return 1
+    if (rightName < leftName) return -1
+    return 0
+  })
+
+  const keepCount = Math.max(0, keep)
+  const retained = new Set(entries.slice(0, keepCount).map((entry) => entry.backup))
+  if (protectedPath !== null) {
+    const protectedKey = backupKey(protectedPath)
+    const protectedEntry = entries.find((entry) => backupKey(entry.backup) === protectedKey)
+    if (protectedEntry !== undefined && !retained.has(protectedEntry.backup)) {
+      retained.add(protectedEntry.backup)
+      const limit = Math.max(keepCount, 1)
+      while (retained.size > limit) {
+        const drop = [...entries]
+          .reverse()
+          .find((entry) => retained.has(entry.backup) && backupKey(entry.backup) !== protectedKey)
+        if (drop === undefined) break
+        retained.delete(drop.backup)
+      }
+    }
+  }
+
+  const excess = entries.map((entry) => entry.backup).filter((backup) => !retained.has(backup))
   const removed: string[] = []
   for (const backup of excess) {
     try {
@@ -49,6 +87,11 @@ export async function pruneBackups(targetPath: string, keep = 3): Promise<string
     }
   }
   return removed
+}
+
+function backupKey(pathname: string): string {
+  const resolved = path.resolve(pathname)
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved
 }
 
 export async function cleanupStaleTemps(targetPath: string, olderThanMs = 24 * 60 * 60 * 1000, now = Date.now()): Promise<string[]> {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { copyFileSync, existsSync, rmSync, writeFileSync } from "node:fs"
-import { mkdtemp as mkdtempAsync, readdir, readFile, rm as rmAsync, writeFile } from "node:fs/promises"
+import { mkdtemp as mkdtempAsync, readdir, readFile, rm as rmAsync, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { backupPathFor, listBackups } from "../src/backups.ts"
@@ -231,6 +231,91 @@ describe("save transaction", () => {
     expect(await readFile(target, "utf8")).toBe(base)
   })
 
+  test("retries resource-busy target reads with 50, 100, 200, and 400 ms delays and then commits", async () => {
+    const { target } = await fixture()
+    const native = fakeNative()
+    const failures = [
+      { code: "EBUSY", message: "EBUSY: resource busy or locked" },
+      { code: "EPERM", message: "EPERM: operation not permitted" },
+      { code: undefined, message: "resource busy or locked" },
+      { code: "EBUSY", message: "EBUSY: resource busy or locked" },
+    ]
+    let readCalls = 0
+    const result = await persistProfile(
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
+      options(native, {
+        readFile: async (pathname) => {
+          const failure = failures[readCalls]
+          readCalls++
+          if (failure !== undefined) {
+            const error = new Error(failure.message) as NodeJS.ErrnoException
+            if (failure.code !== undefined) error.code = failure.code
+            throw error
+          }
+          return readFile(pathname)
+        },
+      }),
+    )
+    expect(result.status).toBe("committed")
+    expect(native.delays).toEqual([50, 100, 200, 400])
+    expect(await readFile(target, "utf8")).toContain("New description")
+  })
+
+  test("returns a structured failure after read retries exhaust and cleans up the lock and temporary file", async () => {
+    const { dir, target } = await fixture()
+    const native = fakeNative()
+    let targetReads = 0
+    const result = await persistProfile(
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
+      options(native, {
+        readFile: async (pathname) => {
+          if (pathname === target) {
+            targetReads++
+            if (targetReads >= 3) {
+              const error = new Error(`EBUSY: resource busy or locked, open '${pathname}'`) as NodeJS.ErrnoException
+              error.code = "EBUSY"
+              throw error
+            }
+          }
+          return readFile(pathname)
+        },
+      }),
+    )
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("read")
+    expect(result.win32Error).toBeNull()
+    expect(result.message).toContain("EBUSY")
+    expect(result.message).toContain("5 attempts")
+    expect(native.delays).toEqual([50, 100, 200, 400])
+    expect(await readFile(target, "utf8")).toBe(base)
+    expect(await readdir(dir)).toEqual(["opencode.jsonc"])
+  })
+
+  test("retries a sharing violation during post-replacement verification reads", async () => {
+    const { target } = await fixture()
+    const native = fakeNative()
+    let targetReads = 0
+    const result = await persistProfile(
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
+      options(native, {
+        readFile: async (pathname) => {
+          if (pathname === target) {
+            targetReads++
+            if (targetReads === 4) {
+              const error = new Error("EBUSY: resource busy or locked") as NodeJS.ErrnoException
+              error.code = "EBUSY"
+              throw error
+            }
+          }
+          return readFile(pathname)
+        },
+      }),
+    )
+    expect(result.status).toBe("committed")
+    expect(native.delays).toEqual([50])
+  })
+
   test("does not retry access denied or security-product blocks", async () => {
     for (const code of [5, 225, 226]) {
       const { target } = await fixture()
@@ -454,6 +539,39 @@ describe("save transaction", () => {
     )
     expect(result.status).toBe("committed")
     expect(await listBackups(target)).toHaveLength(3)
+  })
+
+  test("keeps the reported backup after a clock rollback between saves", async () => {
+    const { dir, target } = await fixture()
+    const first = await persistProfile(
+      { targetPath: target, baseHash: sha256Text(base), profile: { ...nextProfile, description: "First" }, originalId: "reviewer" },
+      options(fakeNative(), { now: () => new Date("2099-01-01T00:00:00Z"), random: () => "future" }),
+    )
+    expect(first.status).toBe("committed")
+    if (first.status !== "committed") return
+    expect(first.backupPath).not.toBeNull()
+    const future = new Date("2099-01-01T00:00:00Z")
+    await utimes(first.backupPath!, future, future)
+    for (const name of [
+      "opencode.jsonc.subagents-20990102T000000Z-b.bak",
+      "opencode.jsonc.subagents-20990103T000000Z-c.bak",
+    ]) {
+      const full = path.join(dir, name)
+      await writeFile(full, "old", "utf8")
+      await utimes(full, future, future)
+    }
+    const second = await persistProfile(
+      { targetPath: target, baseHash: first.hash, profile: { ...nextProfile, description: "Second" }, originalId: "reviewer" },
+      options(fakeNative(), { now: () => new Date("2020-01-01T00:00:00Z"), random: () => "rolled" }),
+    )
+    expect(second.status).toBe("committed")
+    if (second.status !== "committed") return
+    expect(second.backupPath).not.toBeNull()
+    expect(existsSync(second.backupPath!)).toBe(true)
+    expect(await readFile(second.backupPath!, "utf8")).toContain('"description": "First"')
+    const remaining = (await listBackups(target)).map((backup) => path.basename(backup))
+    expect(remaining).toHaveLength(3)
+    expect(remaining).toContain("opencode.jsonc.subagents-20200101T000000Z-rolled.bak")
   })
 
   test("uses a same-directory backup name with a non-config suffix", () => {
