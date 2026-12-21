@@ -1,5 +1,6 @@
 import { validateProfile, type ValidationIssue } from "../identity.ts"
-import type { AgentProfile, AgentState, ManagerSnapshot, PermissionRule } from "../types.ts"
+import type { AgentState, SnapshotOutput } from "../rpc.ts"
+import type { AgentProfile, PermissionRule } from "../types.ts"
 
 export type Draft = AgentProfile
 
@@ -33,7 +34,7 @@ export function draftEquals(left: Draft, right: Draft): boolean {
   })
 }
 
-export function readOnlyReason(snapshot: ManagerSnapshot, agent: AgentState | null): string | null {
+export function readOnlyReason(snapshot: SnapshotOutput, agent: AgentState | null): string | null {
   if (agent?.readOnlyReason) return agent.readOnlyReason
   if (snapshot.config.readOnlyReason) return snapshot.config.readOnlyReason
   if (!snapshot.native.available) return snapshot.native.error ?? "The native ReplaceFileW helper is unavailable."
@@ -43,7 +44,7 @@ export function readOnlyReason(snapshot: ManagerSnapshot, agent: AgentState | nu
 export function localIssues(
   draft: Draft,
   agent: AgentState | null,
-  snapshot: ManagerSnapshot,
+  snapshot: SnapshotOutput,
   availableModels: ReadonlySet<string>,
 ): ValidationIssue[] {
   const originalId = agent !== null && agent.sources.length > 0 ? agent.id : null
@@ -65,7 +66,7 @@ export function issueFor(issues: readonly ValidationIssue[], field: ValidationIs
   return issues.find((issue) => issue.field === field)?.message ?? null
 }
 
-export function defaultDraftID(snapshot: ManagerSnapshot): string {
+export function defaultDraftID(snapshot: SnapshotOutput): string {
   const existing = new Set(snapshot.agents.map((agent) => agent.id.toLowerCase()))
   let index = 1
   while (existing.has(`new-agent-${index}`)) index++

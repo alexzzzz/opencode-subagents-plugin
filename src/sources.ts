@@ -12,16 +12,12 @@ import { isPlainObject, parseJsonc } from "./jsonc.ts"
 import { defaultJSONCPath, exists, isWritable, jsonDocumentPaths } from "./paths.ts"
 import type {
   AgentKind,
-  AgentProfile,
   AgentState,
-  EffectiveAgent,
-  ManagerSnapshot,
   NativeStatus,
-  PermissionEffect,
-  PermissionRule,
-  SourceFormat,
+  SnapshotOutput,
   SourceRef,
-} from "./types.ts"
+} from "./rpc.ts"
+import type { AgentProfile, PermissionEffect, PermissionRule } from "./types.ts"
 
 export type JSONDocumentSource = {
   type: "json"
@@ -194,7 +190,7 @@ function normalizeModelValue(value: unknown): string | null {
   return null
 }
 
-export function buildSnapshot(input: BuildSnapshotInput): ManagerSnapshot {
+export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {
   const effectiveByID = new Map<string, EffectiveAgentInput>()
   for (const agent of input.effective) effectiveByID.set(agent.id.toLowerCase(), agent)
 

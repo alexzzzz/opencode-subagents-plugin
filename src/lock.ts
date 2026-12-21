@@ -1,4 +1,4 @@
-import { open, readFile, stat, unlink } from "node:fs/promises"
+import { link, open, readFile, rename, stat, unlink } from "node:fs/promises"
 import { hostname } from "node:os"
 import { randomBytes } from "node:crypto"
 
@@ -69,12 +69,7 @@ export async function acquireLock(lockPath: string, options: LockOptions = {}): 
       return {
         path: lockPath,
         release: async () => {
-          try {
-            const current = await readLock(lockPath)
-            if (current?.token === token) await unlink(lockPath)
-          } catch {
-            // A missing lock is already released.
-          }
+          await claimAndVerify(lockPath, token)
         },
       }
     } catch (error) {
@@ -83,16 +78,46 @@ export async function acquireLock(lockPath: string, options: LockOptions = {}): 
 
     const holder = await readLock(lockPath)
     if (await isStale(lockPath, holder, staleMs, now(), host, isProcessAlive)) {
-      try {
-        await unlink(lockPath)
-      } catch {
-        // Another process may have recovered it first.
-      }
+      await claimAndVerify(lockPath, holder?.token ?? null)
       continue
     }
 
     if (now() - started >= timeoutMs) throw new LockTimeoutError(lockPath, holder)
     await sleep(pollMs)
+  }
+}
+
+async function claimAndVerify(lockPath: string, expectedToken: string | null): Promise<void> {
+  const quarantinePath = `${lockPath}.${process.pid}-${randomBytes(8).toString("hex")}.quarantine`
+  try {
+    await rename(lockPath, quarantinePath)
+  } catch {
+    // Another process claimed or removed the lock first.
+    return
+  }
+  const record = await readLock(quarantinePath)
+  if ((record?.token ?? null) !== expectedToken) {
+    await restoreQuarantine(lockPath, quarantinePath)
+    return
+  }
+  try {
+    await unlink(quarantinePath)
+  } catch {
+    // The claimed lock file is already gone from quarantine.
+  }
+}
+
+async function restoreQuarantine(lockPath: string, quarantinePath: string): Promise<void> {
+  try {
+    await link(quarantinePath, lockPath)
+  } catch {
+    // Another lock already owns the path; keep the quarantined record instead of discarding it.
+    return
+  }
+  try {
+    await unlink(quarantinePath)
+  } catch {
+    // The restored lock is already back at the lock path.
   }
 }
 

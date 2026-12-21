@@ -13,7 +13,17 @@ import {
 } from "./paths.ts"
 import { persistProfile, persistRemove } from "./persist.ts"
 import { verifyReload, verifyRemoval, watchReload, type ReloadContext } from "./reload.ts"
-import { SubagentManagerRpc } from "./rpc.ts"
+import {
+  SubagentManagerRpc,
+  type AgentState,
+  type NativeStatus,
+  type RecheckInput,
+  type RecheckOutput,
+  type RemoveInput,
+  type SaveInput,
+  type SaveResult,
+  type SnapshotOutput,
+} from "./rpc.ts"
 import {
   buildSnapshot,
   discoverSources,
@@ -21,15 +31,7 @@ import {
   type JSONDocumentSource,
   type MarkdownSource,
 } from "./sources.ts"
-import type {
-  AgentProfile,
-  AgentState,
-  EffectiveAgent,
-  ManagerSnapshot,
-  NativeStatus,
-  PermissionRule,
-  SaveResult,
-} from "./types.ts"
+import type { AgentProfile, EffectiveAgent, PermissionRule } from "./types.ts"
 
 type ServerContext = Parameters<NonNullable<Parameters<typeof Plugin.define>[0]["setup"]>>[0]
 
@@ -60,10 +62,10 @@ export function createServerPlugin(dependencies: ServerPluginDependencies = {}) 
       }
 
       const registration = await ctx.rpc.register(SubagentManagerRpc, {
-        snapshot: async () => buildSnapshotFor(ctx, state),
-        save: async (input) => saveProfile(ctx, state, input),
-        remove: async (input) => removeProfile(ctx, state, input),
-        recheck: async (input) => recheckReload(ctx, state, input.id),
+        snapshot: async (): Promise<SnapshotOutput> => buildSnapshotFor(ctx, state),
+        save: async (input: SaveInput): Promise<SaveResult> => saveProfile(ctx, state, input),
+        remove: async (input: RemoveInput): Promise<SaveResult> => removeProfile(ctx, state, input),
+        recheck: async (input: RecheckInput): Promise<RecheckOutput> => recheckReload(ctx, state, input),
       })
 
       return async () => {
@@ -81,7 +83,7 @@ type ManagerState = {
   helper: NativeHelper | null
 }
 
-async function buildSnapshotFor(ctx: ServerContext, state: ManagerState): Promise<ManagerSnapshot> {
+async function buildSnapshotFor(ctx: ServerContext, state: ManagerState): Promise<SnapshotOutput> {
   const sources = await discoverSources(state.configDir)
   const primaryPath = await resolvePrimaryPath(state.configDir)
   const writable = await configurationWritable(state.configDir, primaryPath)
@@ -125,16 +127,7 @@ async function configurationWritable(configDir: string, primaryPath: string): Pr
   return isWritable(path.dirname(configDir))
 }
 
-async function saveProfile(ctx: ServerContext, state: ManagerState, input: {
-  id: string
-  originalId: string | null
-  description: string
-  model: string | null
-  system: string
-  permissions: PermissionRule[]
-  targetPath: string
-  baseHash: string | null
-}): Promise<SaveResult> {
+async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveInput): Promise<SaveResult> {
   const profile: AgentProfile = {
     id: input.id,
     description: input.description,
@@ -207,7 +200,8 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: {
   }
 }
 
-async function recheckReload(ctx: ServerContext, state: ManagerState, id: string): Promise<SaveResult> {
+async function recheckReload(ctx: ServerContext, state: ManagerState, input: RecheckInput): Promise<RecheckOutput> {
+  const id = input.id
   const snapshot = await buildSnapshotFor(ctx, state)
   const agent = snapshot.agents.find((candidate) => candidate.id.toLowerCase() === id.toLowerCase())
   if (!agent) {
@@ -252,11 +246,7 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, id: string
   }
 }
 
-async function removeProfile(ctx: ServerContext, state: ManagerState, input: {
-  id: string
-  targetPath: string
-  baseHash: string | null
-}): Promise<SaveResult> {
+async function removeProfile(ctx: ServerContext, state: ManagerState, input: RemoveInput): Promise<SaveResult> {
   const snapshot = await buildSnapshotFor(ctx, state)
   const agent = snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.id.toLowerCase())
   if (!agent) {

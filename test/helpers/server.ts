@@ -5,15 +5,17 @@ import path from "node:path"
 import { parseModelRef } from "../../src/identity.ts"
 import { isPlainObject, parseJsoncStrict } from "../../src/jsonc.ts"
 import type { LoadedNative, NativeHelper } from "../../src/native.ts"
-import type { RemoveInput, SaveInput } from "../../src/rpc.ts"
+import type {
+  NativeStatus,
+  RecheckInput,
+  RemoveInput,
+  SaveInput,
+  SaveResult,
+  SnapshotOutput,
+} from "../../src/rpc.ts"
 import { createServerPlugin } from "../../src/server.ts"
 import { discoverSources, normalizePermissionRules } from "../../src/sources.ts"
-import type {
-  ManagerSnapshot,
-  NativeStatus,
-  PermissionRule,
-  SaveResult,
-} from "../../src/types.ts"
+import type { PermissionRule } from "../../src/types.ts"
 
 export type FakeAgent = {
   id: string
@@ -34,10 +36,10 @@ export type FakeModel = {
 }
 
 export type ServerHandlers = {
-  snapshot(input: Record<string, never>): Promise<ManagerSnapshot>
+  snapshot(input: Record<string, never>): Promise<SnapshotOutput>
   save(input: SaveInput): Promise<SaveResult>
   remove(input: RemoveInput): Promise<SaveResult>
-  recheck(input: { id: string }): Promise<SaveResult>
+  recheck(input: RecheckInput): Promise<SaveResult>
 }
 
 export type FakeHost = {
