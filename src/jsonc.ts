@@ -98,12 +98,12 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
   const before = parseJsoncStrict(input.text)
   const formatting = detectFormatting(input.text)
   let text = input.text
-  const allowedPrefixes: JsonPath[] = []
-  const allowedExact: JsonPath[] = []
+  const referencePaths: JsonPath[] = []
 
   const existing = input.originalId === null ? null : getAgentEntry(before, input.originalId)
   const renaming = existing !== null && existing.key !== input.profile.id
   const creating = existing === null
+  let change: AgentChange
 
   if (creating && input.originalId !== null) {
     throw new Error(`Agent "${input.originalId}" was not found in the target document.`)
@@ -112,8 +112,7 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
   if (creating) {
     const entry = buildNewEntry(input.profile, input.createMode)
     text = applyModify(text, ["agents", input.profile.id], entry, formatting)
-    allowedPrefixes.push(["agents"], ["agents", input.profile.id])
-    if (before === undefined) allowedPrefixes.push([])
+    change = { kind: "create", targetKey: input.profile.id }
   } else if (renaming) {
     const nextEntry: Record<string, unknown> = { ...existing.entry }
     applyProfileToEntry(nextEntry, input.profile)
@@ -121,7 +120,7 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
     // object never passes through an invalid intermediate document.
     text = applyModify(text, ["agents", input.profile.id], nextEntry, formatting)
     text = applyModify(text, ["agents", existing.key], undefined, formatting)
-    allowedPrefixes.push(["agents", existing.key], ["agents", input.profile.id], ["agents"])
+    change = { kind: "rename", oldKey: existing.key, newKey: input.profile.id, referencePaths }
   } else {
     const entry = existing.entry
     const changes: Array<[JsonPath, unknown]> = [
@@ -133,7 +132,7 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
     for (const [path, value] of changes) {
       text = applyModify(text, path, value, formatting)
     }
-    allowedPrefixes.push(["agents", existing.key])
+    change = { kind: "edit", targetKey: existing.key }
   }
 
   if (renaming && input.updateReferences !== false && input.originalId !== null) {
@@ -141,13 +140,12 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
     const references = findSubagentPermissionReferences(current, input.originalId)
     for (const reference of references) {
       text = applyModify(text, reference.path, input.profile.id, formatting)
-      allowedExact.push(reference.path)
+      referencePaths.push(reference.path)
     }
   }
 
   const after = parseJsoncStrict(text)
-  const changedPaths = diffPaths(before, after)
-  assertOnlyIntendedChanges(changedPaths, allowedPrefixes, allowedExact)
+  const changedPaths = assertOnlyIntendedAgentChanges(before, after, change)
 
   const targetKey = findAgentKey(after, input.profile.id)
   if (targetKey === null) throw new Error(`Agent "${input.profile.id}" was not written to the target document.`)
@@ -187,8 +185,7 @@ export function applyAgentRemove(input: ApplyAgentRemoveInput): ApplyAgentRemove
     const first = after.errors[0]!
     throw new Error(`JSONC parse error at offset ${first.offset}: ${first.error}`)
   }
-  const changedPaths = diffPaths(before, after.value)
-  assertOnlyIntendedChanges(changedPaths, [["agents", existing.key], ["agents"]], [])
+  const changedPaths = assertOnlyIntendedAgentChanges(before, after.value, { kind: "remove", oldKey: existing.key })
   return { text, before, after: after.value, changedPaths }
 }
 
@@ -253,6 +250,44 @@ export function pathStartsWith(path: JsonPath, prefix: JsonPath): boolean {
 
 export function pathEquals(left: JsonPath, right: JsonPath): boolean {
   return left.length === right.length && left.every((part, index) => part === right[index])
+}
+
+export type AgentChange =
+  | { kind: "create"; targetKey: string }
+  | { kind: "edit"; targetKey: string }
+  | { kind: "rename"; oldKey: string; newKey: string; referencePaths?: readonly JsonPath[] }
+  | { kind: "remove"; oldKey: string }
+
+export function assertOnlyIntendedAgentChanges(before: unknown, after: unknown, change: AgentChange): JsonPath[] {
+  const changedPaths = diffPaths(before, after)
+  const allowedPrefixes: JsonPath[] = []
+  const allowedExact: JsonPath[] = []
+
+  switch (change.kind) {
+    case "create":
+      allowedPrefixes.push(["agents", change.targetKey])
+      if (before === undefined) allowedExact.push([])
+      else if (!hasAgentsMap(before)) allowedExact.push(["agents"])
+      break
+    case "edit":
+      allowedPrefixes.push(["agents", change.targetKey])
+      break
+    case "rename":
+      allowedExact.push(["agents", change.oldKey])
+      allowedPrefixes.push(["agents", change.newKey])
+      for (const referencePath of change.referencePaths ?? []) allowedExact.push(referencePath)
+      break
+    case "remove":
+      allowedExact.push(["agents", change.oldKey])
+      break
+  }
+
+  assertOnlyIntendedChanges(changedPaths, allowedPrefixes, allowedExact)
+  return changedPaths
+}
+
+function hasAgentsMap(document: unknown): boolean {
+  return isPlainObject(document) && isPlainObject(document.agents)
 }
 
 export function assertOnlyIntendedChanges(
