@@ -54,8 +54,11 @@ Rebuild it with `bun run build:native`. The build needs Visual Studio C++ tools,
 ```sh
 bun install
 bun run verify      # typecheck and unit tests
-bun run build       # typecheck and bundle to dist/
 bun run build:native
 ```
 
 Unit tests use temporary fixtures. They never touch the real global configuration. The TUI is checked by hand in a terminal at 120 and 80 columns.
+
+## Publishing
+
+Publish to the private registry with `bun run publish:registry`. The script bumps the patch version when the current one is already published, runs `npm run check`, packs the tarball, and uploads it over SSH to the registry host.
