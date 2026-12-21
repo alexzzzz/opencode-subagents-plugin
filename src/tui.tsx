@@ -410,13 +410,14 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   }
 
   function handleResult(result: SaveResult, request: OperationRequest) {
+    const savedMessage = request.kind === "save" ? "Saved and reloaded." : "Removed and reloaded."
     if (result.status === "saved") {
       context.ui.toast.show({
         title: "Subagent Manager",
-        message: result.warning ?? "Saved and reloaded.",
+        message: result.warning ?? savedMessage,
         variant: result.warning ? "warning" : "success",
       })
-      setStatus(result.warning ?? "Saved.")
+      setStatus(result.warning ?? (request.kind === "save" ? "Saved." : "Removed."))
       setUnconfirmedDescriptor(null)
       void refresh(request.agentId)
       setMode("browse")

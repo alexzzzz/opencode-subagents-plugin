@@ -58,6 +58,12 @@ export const RecheckDescriptorSchema = z.discriminatedUnion("kind", [
     saved: z.null(),
     removed: z.literal(true),
   }),
+  z.object({
+    ...recheckDescriptorFields,
+    kind: z.literal("reset"),
+    saved: z.null(),
+    removed: z.literal(true),
+  }),
 ])
 
 export const SourceRefSchema = z.object({
@@ -225,10 +231,5 @@ export type ConflictResult = z.infer<typeof ConflictResultSchema>
 export type ReadOnlyResult = z.infer<typeof ReadOnlyResultSchema>
 export type FailedResult = z.infer<typeof FailedResultSchema>
 export type ReloadUnconfirmedResult = z.infer<typeof ReloadUnconfirmedResultSchema>
-export type SaveResult =
-  | SavedResult
-  | ConflictResult
-  | ReadOnlyResult
-  | FailedResult
-  | ReloadUnconfirmedResult
-export type RecheckOutput = z.infer<typeof SaveResultSchema>
+export type SaveResult = z.infer<typeof SaveResultSchema>
+export type RecheckOutput = SaveResult

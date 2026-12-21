@@ -373,10 +373,12 @@ describe("save transaction", () => {
     expect(await readdir(dir)).toEqual(["keep.txt"])
   })
 
-  test("fails verification when the created file hash differs from the written content", async () => {
+  test("removes the created file when its hash differs from the written content", async () => {
     const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-verify-"))
     dirs.push(dir)
     const target = path.join(dir, "opencode.jsonc")
+    const unrelated = path.join(dir, "keep.txt")
+    await writeFile(unrelated, "keep me", "utf8")
     const native = fakeNative({ writeContent: "{}" })
     const result = await persistProfile(
       { targetPath: target, baseHash: null, profile: nextProfile, originalId: null },
@@ -387,7 +389,9 @@ describe("save transaction", () => {
     expect(result.stage).toBe("verify")
     expect(result.recoveryRequired).toBe(true)
     expect(result.message).toBe("The new configuration hash does not match the written content.")
-    expect(await readFile(target, "utf8")).toBe("{}")
+    expect(existsSync(target)).toBe(false)
+    expect(await readFile(unrelated, "utf8")).toBe("keep me")
+    expect(await readdir(dir)).toEqual(["keep.txt"])
   })
 
   test("becomes read-only without the native helper", async () => {

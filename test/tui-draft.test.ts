@@ -1,27 +1,23 @@
 import { describe, expect, test } from "bun:test"
-import type { AgentState, SourceRef } from "../src/rpc.ts"
-import { orderedSources, saveConfirmation, type Draft } from "../src/tui/draft.ts"
+import type { SnapshotOutput, SourceRef } from "../src/rpc.ts"
+import { orderedSources, readOnlyReason, saveConfirmation, type Draft } from "../src/tui/draft.ts"
+import { agentState as agent } from "./helpers/tui.ts"
 
-function agent(overrides: Partial<AgentState> = {}): AgentState {
+function snapshot(overrides: Partial<SnapshotOutput["config"]> = {}): SnapshotOutput {
   return {
-    id: "reviewer",
-    description: "Reviews changes",
-    model: "provider/model",
-    system: "Review carefully",
-    inheritedSystem: null,
-    permissions: [],
-    kind: "custom",
-    builtIn: false,
-    sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 0, id: "reviewer" }],
-    sourcePath: "C:/config/opencode.jsonc",
-    target: { path: "C:/config/opencode.jsonc", exists: true, hash: "hash-1" },
-    editable: true,
-    readOnlyReason: null,
-    multiSource: false,
-    markdownOnly: false,
-    v1: false,
-    effective: null,
-    ...overrides,
+    server: { version: "2.4.1", platform: "win32", arch: "x64" },
+    config: {
+      dir: "C:/config",
+      primaryPath: "C:/config/opencode.json",
+      defaultPath: "C:/config/opencode.jsonc",
+      defaultHash: null,
+      writable: false,
+      readOnlyReason: "The server configuration is not writable by the server process.",
+      ...overrides,
+    },
+    native: { available: true, error: null, sha256: "abc" },
+    agents: [],
+    generatedAt: "2026-01-01T00:00:00.000Z",
   }
 }
 
@@ -116,5 +112,18 @@ describe("multi-source precedence display", () => {
 
   test("returns an empty list when no sources contribute", () => {
     expect(orderedSources([])).toEqual([])
+  })
+})
+
+describe("profile read-only reason", () => {
+  test("uses the config writability reason for a new profile", () => {
+    expect(readOnlyReason(snapshot(), null)).toBe("The server configuration is not writable by the server process.")
+  })
+
+  test("uses the owning agent's reason for an existing profile instead of the default-target reason", () => {
+    expect(readOnlyReason(snapshot(), agent())).toBeNull()
+    expect(readOnlyReason(snapshot({ readOnlyReason: "parse error" }), agent({ readOnlyReason: "Multi-source." }))).toBe(
+      "Multi-source.",
+    )
   })
 })

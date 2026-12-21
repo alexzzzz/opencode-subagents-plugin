@@ -65,9 +65,12 @@ export type BuildSnapshotInput = {
   serverVersion: string
   native: NativeStatus
   writable: boolean
+  /** Per-target writability probe; defaults to `writable` for every target. */
+  targetWritable?: (targetPath: string) => boolean
 }
 
 const V1_AGENT_KEYS = ["prompt", "disable", "permission", "tools", "temperature", "top_p", "maxSteps", "variant"]
+const WRITABILITY_REASON = "The server configuration is not writable by the server process."
 
 export async function discoverSources(configDir: string): Promise<DiscoveredSources> {
   const documents: JSONDocumentSource[] = []
@@ -204,6 +207,8 @@ export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {
 
   const defaultPath = defaultJSONCPath(input.configDir)
   const defaultDocument = input.documents.find((document) => document.path === defaultPath) ?? null
+  const targetWritable = input.targetWritable ?? (() => input.writable)
+  const defaultWritable = targetWritable(defaultPath)
 
   const globalReadOnlyReason =
     input.platform !== "win32" || input.arch !== "x64"
@@ -212,8 +217,9 @@ export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {
         ? null
         : `The native ReplaceFileW helper is unavailable: ${input.native.error ?? "unknown error"}`
   const documentError = input.documents.find((document) => document.parseError !== null)?.parseError ?? null
-  const writableReason = input.writable ? null : "The server configuration is not writable by the server process."
-  const baseReadOnlyReason = globalReadOnlyReason ?? documentError ?? writableReason
+  const writableReason = defaultWritable ? null : WRITABILITY_REASON
+  const baseReadOnlyReason = globalReadOnlyReason ?? documentError
+  const configReadOnlyReason = baseReadOnlyReason ?? writableReason
 
   const ids = new Set<string>()
   for (const id of VISIBLE_BUILTIN_IDS) ids.add(id)
@@ -231,7 +237,7 @@ export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {
     if (isHiddenBuiltinAgentID(id)) continue
     const effective = effectiveByID.get(id)
     if (effective?.hidden && !isBuiltinAgentID(id)) continue
-    const state = buildAgentState(id, input, defaultDocument, defaultPath, effective, baseReadOnlyReason)
+    const state = buildAgentState(id, input, defaultDocument, defaultPath, effective, baseReadOnlyReason, targetWritable)
     if (state !== null) agents.push(state)
   }
 
@@ -249,8 +255,8 @@ export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {
       primaryPath: input.primaryPath,
       defaultPath,
       defaultHash: defaultDocument?.hash ?? null,
-      writable: input.writable,
-      readOnlyReason: baseReadOnlyReason,
+      writable: defaultWritable,
+      readOnlyReason: configReadOnlyReason,
     },
     native: input.native,
     agents,
@@ -265,6 +271,7 @@ function buildAgentState(
   defaultPath: string,
   effective: EffectiveAgentInput | undefined,
   baseReadOnlyReason: string | null,
+  targetWritable: (targetPath: string) => boolean,
 ): AgentState | null {
   const jsonSources: Array<{ document: JSONDocumentSource; key: string; entry: Record<string, unknown> }> = []
   for (const document of input.documents) {
@@ -345,7 +352,8 @@ function buildAgentState(
     agentReadOnlyReason = "Primary agents are outside the subagent manager."
   }
 
-  const readOnlyReason = baseReadOnlyReason ?? agentReadOnlyReason
+  const targetWritableReason = target !== null && !targetWritable(target.path) ? WRITABILITY_REASON : null
+  const readOnlyReason = baseReadOnlyReason ?? targetWritableReason ?? agentReadOnlyReason
   const profile: AgentProfile = { id, description, model, system, permissions }
 
   return {

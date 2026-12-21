@@ -1,32 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { buildRemoveRequest, buildSaveRequest } from "../src/tui/operation.ts"
-import type { AgentState, SnapshotOutput } from "../src/rpc.ts"
+import type { SnapshotOutput } from "../src/rpc.ts"
 import type { PermissionRule } from "../src/types.ts"
+import { agentState as agent } from "./helpers/tui.ts"
 
 const allowEdit: PermissionRule = { action: "edit", resource: "*", effect: "allow" }
-
-function agent(overrides: Partial<AgentState> = {}): AgentState {
-  return {
-    id: "reviewer",
-    description: "Reviews changes",
-    model: "provider/model",
-    system: "Review carefully",
-    inheritedSystem: null,
-    permissions: [allowEdit],
-    kind: "custom",
-    builtIn: false,
-    sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 1, id: "reviewer" }],
-    sourcePath: "C:/config/opencode.jsonc",
-    target: { path: "C:/config/opencode.jsonc", exists: true, hash: "hash-1" },
-    editable: true,
-    readOnlyReason: null,
-    multiSource: false,
-    markdownOnly: false,
-    v1: false,
-    effective: null,
-    ...overrides,
-  }
-}
 
 function snapshot(overrides: Partial<SnapshotOutput["config"]> = {}): SnapshotOutput {
   return {
@@ -111,16 +89,14 @@ describe("operation request snapshots", () => {
     expect(Object.isFrozen(request.profile?.permissions)).toBe(true)
   })
 
-  test("remove snapshot captures the agent ID and target", () => {
+  test("remove snapshot captures the agent ID, kind, and target", () => {
     const request = buildRemoveRequest(agent())
 
     expect(request).toEqual({
       kind: "remove",
       agentId: "reviewer",
-      originalId: "reviewer",
       targetPath: "C:/config/opencode.jsonc",
       baseHash: "hash-1",
-      profile: null,
     })
     expect(Object.isFrozen(request)).toBe(true)
   })

@@ -1,4 +1,5 @@
 import type { AgentState, SnapshotOutput } from "../rpc.ts"
+import { ownedAgentID } from "../identity.ts"
 import type { AgentProfile, PermissionRule } from "../types.ts"
 import { copyRule, type Draft } from "./draft.ts"
 
@@ -14,10 +15,8 @@ export type SaveOperation = Readonly<{
 export type RemoveOperation = Readonly<{
   kind: "remove"
   agentId: string
-  originalId: string | null
   targetPath: string
   baseHash: string | null
-  profile: null
 }>
 
 export type OperationRequest = SaveOperation | RemoveOperation
@@ -40,7 +39,7 @@ export function buildSaveRequest(input: {
   const agent = input.agent
   const targetPath = agent?.target?.path ?? input.snapshot.config.defaultPath
   const baseHash = agent?.target?.hash ?? input.snapshot.config.defaultHash
-  const originalId = agent !== null && agent.sources.length > 0 ? agent.id : null
+  const originalId = ownedAgentID(agent)
   return Object.freeze({
     kind: "save",
     agentId: profile.id,
@@ -56,9 +55,7 @@ export function buildRemoveRequest(agent: AgentState): RemoveOperation | null {
   return Object.freeze({
     kind: "remove",
     agentId: agent.id,
-    originalId: agent.id,
     targetPath: agent.target.path,
     baseHash: agent.target.hash,
-    profile: null,
   })
 }

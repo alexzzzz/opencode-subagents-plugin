@@ -69,7 +69,7 @@ export async function acquireLock(lockPath: string, options: LockOptions = {}): 
       return {
         path: lockPath,
         release: async () => {
-          await claimAndVerify(lockPath, token)
+          await quarantineLockAndVerifyOwner(lockPath, token)
         },
       }
     } catch (error) {
@@ -78,7 +78,7 @@ export async function acquireLock(lockPath: string, options: LockOptions = {}): 
 
     const holder = await readLock(lockPath)
     if (await isStale(lockPath, holder, staleMs, now(), host, isProcessAlive)) {
-      await claimAndVerify(lockPath, holder?.token ?? null)
+      await quarantineLockAndVerifyOwner(lockPath, holder?.token ?? null)
       continue
     }
 
@@ -87,7 +87,15 @@ export async function acquireLock(lockPath: string, options: LockOptions = {}): 
   }
 }
 
-async function claimAndVerify(lockPath: string, expectedToken: string | null): Promise<void> {
+/**
+ * Atomically moves the lock at `lockPath` to a unique quarantine name, then
+ * deletes only that quarantined file when its record token matches
+ * `expectedToken`; a mismatched record is restored to `lockPath` so a fresh
+ * lock owned by another process is never deleted. Passing `null` means "claim a
+ * stale lock whose record could not be read": only an unreadable quarantined
+ * record is deleted, while any readable lock is restored.
+ */
+async function quarantineLockAndVerifyOwner(lockPath: string, expectedToken: string | null): Promise<void> {
   const quarantinePath = `${lockPath}.${process.pid}-${randomBytes(8).toString("hex")}.quarantine`
   try {
     await rename(lockPath, quarantinePath)

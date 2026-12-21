@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { formatModelRef, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
+import { formatModelRef, ownedAgentID, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
 import { sha256File } from "./hash.ts"
 import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native.ts"
 import {
@@ -12,8 +12,18 @@ import {
   jsonDocumentPaths,
   resolveGlobalConfigDir,
 } from "./paths.ts"
-import { persistProfile, persistRemove } from "./persist.ts"
-import { verifyReload, verifyRemoval, watchReload, type PreWriteState, type ReloadContext, type ReloadWaitOptions, type ReloadWatch } from "./reload.ts"
+import { persistProfile, persistRemove, type PersistOptions, type PersistResult } from "./persist.ts"
+import {
+  verifyReload,
+  verifyRemoval,
+  watchReload,
+  type PreWriteState,
+  type ReloadContext,
+  type ReloadWaitOptions,
+  type ReloadWatch,
+  type VerifyReloadResult,
+  type VerifyRemovalKind,
+} from "./reload.ts"
 import {
   SubagentManagerRpc,
   RecheckInputSchema,
@@ -35,7 +45,7 @@ import {
   type EffectiveAgentInput,
   type JSONDocumentSource,
 } from "./sources.ts"
-import type { AgentProfile, OwnedAgentEntry, PermissionRule } from "./types.ts"
+import type { AgentProfile, EffectiveAgent, OwnedAgentEntry, PermissionRule } from "./types.ts"
 
 type ServerContext = Parameters<NonNullable<Parameters<typeof Plugin.define>[0]["setup"]>>[0]
 
@@ -100,7 +110,13 @@ async function buildSnapshotWithSourcesFor(
 ): Promise<{ snapshot: SnapshotOutput; sources: DiscoveredSources }> {
   const sources = await discoverSources(state.configDir)
   const primaryPath = await resolvePrimaryPath(state.configDir)
-  const writable = await configurationWritable(state.configDir, primaryPath, state.helper)
+  const defaultPath = defaultJSONCPath(state.configDir)
+  const targetPaths = new Set<string>([defaultPath, primaryPath, ...sources.documents.map((document) => document.path)])
+  const writableByPath = new Map<string, boolean>()
+  for (const targetPath of targetPaths) {
+    writableByPath.set(targetPath, await configurationWritable(targetPath, state.helper))
+  }
+  const writable = writableByPath.get(defaultPath) ?? false
   const agents = (await ctx.agent.list()).data
   const effective: EffectiveAgentInput[] = agents.map((agent) => ({
     id: agent.id,
@@ -125,6 +141,7 @@ async function buildSnapshotWithSourcesFor(
       serverVersion: ctx.app.version,
       native: state.native,
       writable,
+      targetWritable: (targetPath) => writableByPath.get(targetPath) ?? false,
     }),
   }
 }
@@ -145,14 +162,11 @@ async function resolvePrimaryPath(configDir: string): Promise<string> {
   return defaultJSONCPath(configDir)
 }
 
-async function configurationWritable(
-  configDir: string,
-  primaryPath: string,
-  native: NativeHelper | null,
-): Promise<boolean> {
-  if (await exists(primaryPath)) return isFileWritable(primaryPath)
-  if (await exists(configDir)) return isDirectoryWritable(configDir, native)
-  return isDirectoryWritable(path.dirname(configDir), native)
+async function configurationWritable(targetPath: string, native: NativeHelper | null): Promise<boolean> {
+  if (await exists(targetPath)) return isFileWritable(targetPath)
+  const directory = path.dirname(targetPath)
+  if (await exists(directory)) return isDirectoryWritable(directory, native)
+  return isDirectoryWritable(path.dirname(directory), native)
 }
 
 async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveInput): Promise<SaveResult> {
@@ -172,25 +186,78 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
   if (prepared.status !== "ready") return prepared.result
 
   const reloadContext = ctx as unknown as ReloadContext
+  const ownsSystem = (prepared.before.owned?.system ?? null) !== null || profile.system !== ""
+  const saved: OwnedAgentEntry = {
+    description: profile.description,
+    model: profile.model,
+    system: ownsSystem ? profile.system : null,
+    permissions: profile.permissions,
+  }
+  return runPersistTransaction(state, reloadContext, {
+    kind: "save",
+    unchangedEffective: prepared.agent?.effective ?? null,
+    persist: (options) =>
+      persistProfile(
+        {
+          targetPath: prepared.targetPath,
+          baseHash: prepared.baseHash,
+          profile,
+          originalId: prepared.persistOriginalId,
+          updateReferences:
+            prepared.persistOriginalId !== null && prepared.persistOriginalId.toLowerCase() !== input.id.toLowerCase(),
+        },
+        options,
+      ),
+    verify: ({ context, watch }) =>
+      verifyReload({
+        context,
+        id: profile.id,
+        saved,
+        before: prepared.before,
+        watch,
+        ...state.reloadTiming,
+      }),
+    recheck: (persisted) => ({
+      kind: "save",
+      agentId: profile.id,
+      saved,
+      before: prepared.before,
+      path: persisted.path,
+      hash: persisted.hash,
+      backupPath: persisted.backupPath,
+      removed: false,
+    }),
+  })
+}
+
+type TransactionContext = {
+  context: ReloadContext
+  watch: ReloadWatch | undefined
+}
+
+type CommittedPersist = Extract<PersistResult, { status: "committed" }>
+
+type PersistTransaction = {
+  kind: RecheckDescriptor["kind"]
+  unchangedEffective: EffectiveAgent | null
+  persist(options: Pick<PersistOptions, "native" | "onBeforeWrite">): Promise<PersistResult>
+  verify(input: TransactionContext): Promise<VerifyReloadResult>
+  recheck(persisted: CommittedPersist): RecheckDescriptor
+}
+
+async function runPersistTransaction(
+  state: ManagerState,
+  reloadContext: ReloadContext,
+  transaction: PersistTransaction,
+): Promise<SaveResult> {
   const watchHolder: { current: ReloadWatch | null } = { current: null }
   try {
-    const persisted = await persistProfile(
-      {
-        targetPath: prepared.targetPath,
-        baseHash: prepared.baseHash,
-        profile,
-        originalId: prepared.persistOriginalId,
-        updateReferences:
-          prepared.persistOriginalId !== null && prepared.persistOriginalId.toLowerCase() !== input.id.toLowerCase(),
+    const persisted = await transaction.persist({
+      native: state.helper,
+      onBeforeWrite: () => {
+        watchHolder.current = watchReload(reloadContext)
       },
-      {
-        native: state.helper,
-        onBeforeWrite: () => {
-          watchHolder.current = watchReload(reloadContext)
-        },
-      },
-    )
-
+    })
     if (persisted.status !== "committed") return mapPersistFailure(persisted)
     if (!persisted.changed) {
       return {
@@ -200,26 +267,11 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
         backupPath: null,
         created: false,
         masked: false,
-        effective: prepared.agent?.effective ?? null,
+        effective: transaction.unchangedEffective,
         warning: null,
       }
     }
-
-    const ownsSystem = (prepared.before.owned?.system ?? null) !== null || profile.system !== ""
-    const saved: OwnedAgentEntry = {
-      description: profile.description,
-      model: profile.model,
-      system: ownsSystem ? profile.system : null,
-      permissions: profile.permissions,
-    }
-    const verified = await verifyReload({
-      context: reloadContext,
-      id: profile.id,
-      saved,
-      before: prepared.before,
-      watch: watchHolder.current ?? undefined,
-      ...state.reloadTiming,
-    })
+    const verified = await transaction.verify({ context: reloadContext, watch: watchHolder.current ?? undefined })
     if (!verified.verified) {
       return {
         status: "reload-unconfirmed",
@@ -227,19 +279,9 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
         hash: persisted.hash,
         backupPath: persisted.backupPath,
         message: verified.reason ?? "The host did not confirm the configuration reload.",
-        recheck: {
-          kind: "save",
-          agentId: profile.id,
-          saved,
-          before: prepared.before,
-          path: persisted.path,
-          hash: persisted.hash,
-          backupPath: persisted.backupPath,
-          removed: false,
-        },
+        recheck: transaction.recheck(persisted),
       }
     }
-
     return {
       status: "saved",
       path: persisted.path,
@@ -248,7 +290,7 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
       created: persisted.created,
       masked: verified.masked,
       effective: verified.effective,
-      warning: verified.masked ? maskedWarning("save") : null,
+      warning: verified.masked ? maskedWarning(transaction.kind) : null,
     }
   } finally {
     watchHolder.current?.dispose()
@@ -256,9 +298,9 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
 }
 
 function maskedWarning(kind: RecheckDescriptor["kind"]): string {
-  return kind === "remove"
-    ? "The global entry was removed, but a higher-precedence source still defines this agent."
-    : "Saved globally, but a higher-precedence project, system, or managed source supplies a different effective value."
+  return kind === "save"
+    ? "Saved globally, but a higher-precedence project, system, or managed source supplies a different effective value."
+    : "The global entry was removed, but a higher-precedence source still defines this agent."
 }
 
 function recheckFailure(path: string, message: string, backupPath: string | null = null): RecheckOutput {
@@ -295,19 +337,20 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, input: Rec
   try {
     watch = watchReload(reloadContext)
     const verified =
-      descriptor.kind === "remove"
-        ? await verifyRemoval({
-            context: reloadContext,
-            id: descriptor.agentId,
-            before: descriptor.before.effective,
-            watch,
-            ...state.reloadTiming,
-          })
-        : await verifyReload({
+      descriptor.kind === "save"
+        ? await verifyReload({
             context: reloadContext,
             id: descriptor.agentId,
             saved: descriptor.saved,
             before: descriptor.before,
+            watch,
+            ...state.reloadTiming,
+          })
+        : await verifyRemoval({
+            context: reloadContext,
+            id: descriptor.agentId,
+            before: descriptor.before.effective,
+            kind: descriptor.kind,
             watch,
             ...state.reloadTiming,
           })
@@ -387,76 +430,37 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
       reason: "No global override exists to reset.",
     }
   }
-  if (!(await configurationWritable(state.configDir, input.targetPath, state.helper))) {
+  if (!(await configurationWritable(input.targetPath, state.helper))) {
     return { status: "read-only", path: input.targetPath, reason: "The server configuration is not writable by the server process." }
   }
 
   const beforeOwned = preWriteOwnedEntry(sources.documents, agent.id)
+  const removalKind: VerifyRemovalKind = agent.builtIn && agent.sources.length > 0 ? "reset" : "remove"
   const reloadContext = ctx as unknown as ReloadContext
-  const watchHolder: { current: ReloadWatch | null } = { current: null }
-  try {
-    const persisted = await persistRemove(
-      { targetPath: input.targetPath, baseHash: input.baseHash, id: agent.id },
-      {
-        native: state.helper,
-        onBeforeWrite: () => {
-          watchHolder.current = watchReload(reloadContext)
-        },
-      },
-    )
-    if (persisted.status !== "committed") return mapPersistFailure(persisted)
-    if (!persisted.changed) {
-      return {
-        status: "saved",
-        path: persisted.path,
-        hash: persisted.hash,
-        backupPath: null,
-        created: false,
-        masked: false,
-        effective: agent.effective,
-        warning: null,
-      }
-    }
-
-    const verified = await verifyRemoval({
-      context: reloadContext,
-      id: agent.id,
-      before: agent.effective,
-      watch: watchHolder.current ?? undefined,
-      ...state.reloadTiming,
-    })
-    if (!verified.verified) {
-      return {
-        status: "reload-unconfirmed",
-        path: persisted.path,
-        hash: persisted.hash,
-        backupPath: persisted.backupPath,
-        message: verified.reason ?? "The host did not confirm the configuration reload.",
-        recheck: {
-          kind: "remove",
-          agentId: agent.id,
-          saved: null,
-          before: { effective: agent.effective, owned: beforeOwned },
-          path: persisted.path,
-          hash: persisted.hash,
-          backupPath: persisted.backupPath,
-          removed: true,
-        },
-      }
-    }
-    return {
-      status: "saved",
+  return runPersistTransaction(state, reloadContext, {
+    kind: removalKind,
+    unchangedEffective: agent.effective,
+    persist: (options) => persistRemove({ targetPath: input.targetPath, baseHash: input.baseHash, id: agent.id }, options),
+    verify: ({ context, watch }) =>
+      verifyRemoval({
+        context,
+        id: agent.id,
+        before: agent.effective,
+        kind: removalKind,
+        watch,
+        ...state.reloadTiming,
+      }),
+    recheck: (persisted) => ({
+      kind: removalKind,
+      agentId: agent.id,
+      saved: null,
+      before: { effective: agent.effective, owned: beforeOwned },
       path: persisted.path,
       hash: persisted.hash,
       backupPath: persisted.backupPath,
-      created: false,
-      masked: verified.masked,
-      effective: verified.effective,
-      warning: verified.masked ? maskedWarning("remove") : null,
-    }
-  } finally {
-    watchHolder.current?.dispose()
-  }
+      removed: true,
+    }),
+  })
 }
 
 type PreparedEdit =
@@ -556,7 +560,7 @@ async function prepareEdit(
       result: { status: "read-only", path: input.targetPath, reason: state.native.error ?? "The native helper is unavailable." },
     }
   }
-  if (!(await configurationWritable(state.configDir, input.targetPath, state.helper))) {
+  if (!(await configurationWritable(input.targetPath, state.helper))) {
     return {
       status: "not-ready",
       result: { status: "read-only", path: input.targetPath, reason: "The server configuration is not writable by the server process." },
@@ -568,15 +572,16 @@ async function prepareEdit(
     return validationFailure(input.targetPath, `The global configuration directory could not be created: ${String(error)}`)
   }
 
+  const originalId = ownedAgentID(existing)
   return {
     status: "ready",
     targetPath: input.targetPath,
     baseHash: input.baseHash,
-    persistOriginalId: existing !== null && existing.sources.length > 0 ? existing.id : null,
+    persistOriginalId: originalId,
     agent: existing,
     before: {
       effective: existing?.effective ?? null,
-      owned: existing !== null && existing.sources.length > 0 ? preWriteOwnedEntry(sources.documents, existing.id) : null,
+      owned: originalId === null ? null : preWriteOwnedEntry(sources.documents, originalId),
     },
   }
 }
