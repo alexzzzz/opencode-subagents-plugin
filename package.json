@@ -1,7 +1,6 @@
 {
   "name": "@alexzzzz/opencode-subagents-plugin",
   "version": "0.1.0",
-  "private": true,
   "description": "OpenCode V2 TUI plugin for managing global subagent profiles",
   "type": "module",
   "license": "MIT",
@@ -30,7 +29,9 @@
     "test": "bun test",
     "build": "bun run typecheck && bun run scripts/build.ts",
     "build:native": "bun run scripts/build-native.ts",
-    "verify": "bun run typecheck && bun test"
+    "verify": "bun run typecheck && bun test",
+    "check": "bun run verify",
+    "publish:registry": "node scripts/publish-registry.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "2.4.1",

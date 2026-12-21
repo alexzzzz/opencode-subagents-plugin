@@ -1,4 +1,4 @@
-# opencode-subagents-plugin
+# @alexzzzz/opencode-subagents-plugin
 
 An OpenCode V2 TUI plugin for managing global subagent profiles. The plugin creates, edits, resets, and deletes profiles, selects models, edits system prompts, and edits ordered permission rules. It edits the owning global JSONC document in place, keeps comments and unrelated settings, and reports success only after the server confirms the configuration reload.
 
