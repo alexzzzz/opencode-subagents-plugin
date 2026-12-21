@@ -12,50 +12,39 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 
-const REGISTRY_URL = (process.env.NPM_REGISTRY_URL ?? "https://npm.bunny-kingsnake.ts.net").replace(/\/$/, "")
-const SSH_HOST = process.env.NPM_REGISTRY_SSH_HOST ?? "spb-ipv4"
+const DEFAULT_REGISTRY_URL = "https://npm.bunny-kingsnake.ts.net"
+const DEFAULT_SSH_HOST = "spb-ipv4"
 const REMOTE_ROOT = "/srv/npm-registry"
-const bump = process.argv[2] ?? "patch"
-
-if (!["patch", "minor", "major"].includes(bump)) {
-  console.error(`unknown bump "${bump}"; expected patch, minor or major`)
-  process.exit(2)
-}
-
-function fail(message) {
-  console.error(message)
-  process.exit(1)
-}
 
 function quoteForCmd(value) {
   return /[\s"]/u.test(value) ? `"${value.replaceAll('"', '""')}"` : value
 }
 
-function run(command, args, options = {}) {
-  const useShell = process.platform === "win32" && command === "npm"
-  const r = useShell
-    ? spawnSync(`npm ${args.map(quoteForCmd).join(" ")}`, {
-        stdio: options.capture ? "pipe" : "inherit",
+function defaultRunner(platform, cwd) {
+  return (command, args, options = {}) => {
+    const useShell = platform === "win32" && command === "npm"
+    const capture = Boolean(options.capture)
+    if (useShell) {
+      return spawnSync(`npm ${args.map(quoteForCmd).join(" ")}`, {
+        stdio: capture ? "pipe" : "inherit",
         encoding: "utf8",
         shell: true,
-        ...options,
+        cwd,
       })
-    : spawnSync(command, args, {
-        stdio: options.capture ? "pipe" : "inherit",
-        encoding: "utf8",
-        ...options,
-      })
-  if (r.error) throw r.error
-  if (r.status !== 0 && !options.allowFail) {
-    throw new Error(`${command} ${args.join(" ")} exited with ${r.status}`)
+    }
+    return spawnSync(command, args, {
+      stdio: capture ? "pipe" : "inherit",
+      encoding: "utf8",
+      cwd,
+    })
   }
-  return r
 }
 
 function parseVersion(version) {
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version)
-  if (!m) fail(`unsupported version "${version}" in package.json`)
+  if (!m) throw new Error(`unsupported version "${version}" in package.json`)
   return m.slice(1).map(Number)
 }
 
@@ -74,15 +63,6 @@ function nextVersion(version, kind) {
   return `${major}.${minor}.${patch}`
 }
 
-function fetchPackument(name) {
-  const encoded = encodeURIComponent(name)
-  return fetch(`${REGISTRY_URL}/${encoded}`, { signal: AbortSignal.timeout(15000) }).then(async (res) => {
-    if (res.status === 404) return null
-    if (!res.ok) throw new Error(`registry returned ${res.status} for ${name}`)
-    return res.json()
-  })
-}
-
 function sha1Hex(buffer) {
   return createHash("sha1").update(buffer).digest("hex")
 }
@@ -91,117 +71,178 @@ function sha512Base64(buffer) {
   return `sha512-${createHash("sha512").update(buffer).digest("base64")}`
 }
 
-function upload(source, remoteDest) {
-  run("scp", ["-O", "-q", source, `${SSH_HOST}:${remoteDest}`])
-}
+export async function publishRegistry(options = {}) {
+  const cwd = options.cwd ?? process.cwd()
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const registryUrl = (env.NPM_REGISTRY_URL ?? DEFAULT_REGISTRY_URL).replace(/\/$/, "")
+  const sshHost = env.NPM_REGISTRY_SSH_HOST ?? DEFAULT_SSH_HOST
+  const bump = options.bump ?? process.argv[2] ?? "patch"
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const spawnCommand = options.run ?? defaultRunner(platform, cwd)
+  const tempRoot = options.tempRoot ?? tmpdir()
+  const now = options.now ?? (() => new Date())
+  const stamp = options.stamp ?? `${Date.now()}-${process.pid}`
+  const log = options.log ?? ((...args) => console.log(...args))
+  const logError = options.error ?? ((...args) => console.error(...args))
 
-const packageJsonPath = join(process.cwd(), "package.json")
-const lockPath = join(process.cwd(), "package-lock.json")
-if (!existsSync(packageJsonPath)) fail(`no package.json in ${process.cwd()}`)
-const pkg = JSON.parse(readFileSync(packageJsonPath, "utf8"))
-if (!pkg.name || !pkg.version) fail("package.json needs name and version")
-const m = /^@([a-z0-9][a-z0-9._-]*)\/([a-z0-9][a-z0-9._-]*)$/i.exec(pkg.name)
-if (!m) fail(`package name must be scoped @scope/name, got "${pkg.name}"`)
-const scope = `@${m[1]}`
-const shortName = m[2]
+  const fail = (exitCode, message, fields = {}) => {
+    logError(message)
+    return { exitCode, error: message, name: null, version: null, bumped: false, ...fields }
+  }
 
-const packageSnapshot = readFileSync(packageJsonPath)
-const lockSnapshot = existsSync(lockPath) ? readFileSync(lockPath) : null
-const tempDir = mkdtempSync(join(tmpdir(), `${shortName}-pack-`))
-let uploadedMetadata = false
-let metadataTempRemote = null
+  if (!["patch", "minor", "major"].includes(bump)) {
+    return fail(2, `unknown bump "${bump}"; expected patch, minor or major`)
+  }
 
-function restore() {
-  writeFileSync(packageJsonPath, packageSnapshot)
-  if (lockSnapshot) writeFileSync(lockPath, lockSnapshot)
-  else if (existsSync(lockPath)) rmSync(lockPath, { force: true })
-}
-
-try {
-  const existing = await fetchPackument(pkg.name)
-  const currentVersion = pkg.version
-  let version = currentVersion
-
-  if (existing?.versions?.[currentVersion]) {
-    version = nextVersion(currentVersion, bump)
-    pkg.version = version
-    writeFileSync(packageJsonPath, `${JSON.stringify(pkg, null, 2)}\n`)
-    if (existsSync(lockPath)) {
-      const lock = JSON.parse(readFileSync(lockPath, "utf8"))
-      lock.version = version
-      if (lock.packages?.[""]) lock.packages[""].version = version
-      writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`)
+  function run(command, args, runOptions = {}) {
+    const r = spawnCommand(command, args, runOptions)
+    if (r.error) throw r.error
+    if (r.status !== 0 && !runOptions.allowFail) {
+      throw new Error(`${command} ${args.join(" ")} exited with ${r.status}`)
     }
-    console.log(`${pkg.name}: ${currentVersion} is already published, bumped to ${version}`)
+    return r
   }
 
-  run("npm", ["run", "check", "--if-present"])
-
-  run("npm", ["pack", "--pack-destination", tempDir, "--silent"])
-  const packed = readdirSync(tempDir).filter((f) => f.endsWith(".tgz"))
-  if (packed.length !== 1) throw new Error(`expected one packed tarball, got ${packed.join(", ")}`)
-  const tarballPath = join(tempDir, packed[0])
-  const tarballName = `${shortName}-${version}.tgz`
-  const tarballLocal = join(tempDir, tarballName)
-  renameSync(tarballPath, tarballLocal)
-  const tarball = readFileSync(tarballLocal)
-
-  const tarballUrl = `${REGISTRY_URL}/tarballs/${scope}/${shortName}/${tarballName}`
-  const versionMeta = {
-    ...pkg,
-    _id: `${pkg.name}@${version}`,
-    dist: {
-      tarball: tarballUrl,
-      shasum: sha1Hex(tarball),
-      integrity: sha512Base64(tarball),
-    },
+  async function fetchPackument(name) {
+    const encoded = encodeURIComponent(name)
+    const res = await fetchImpl(`${registryUrl}/${encoded}`, { signal: AbortSignal.timeout(15000) })
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error(`registry returned ${res.status} for ${name}`)
+    return res.json()
   }
-  const now = new Date().toISOString()
-  const packument = existing ?? {
-    _id: pkg.name,
-    name: pkg.name,
-    "dist-tags": {},
-    versions: {},
-    time: { created: now },
+
+  function upload(source, remoteDest) {
+    run("scp", ["-O", "-q", source, `${sshHost}:${remoteDest}`])
   }
-  delete packument.readme
-  packument.name = pkg.name
-  packument._id = pkg.name
-  packument["dist-tags"] = { ...(packument["dist-tags"] ?? {}), latest: version }
-  packument.versions = { ...(packument.versions ?? {}), [version]: versionMeta }
-  packument.time = { ...(packument.time ?? { created: now }), [version]: now, modified: now }
-  packument.modified = now
-  if (pkg.description) packument.description = pkg.description
-  if (pkg.license) packument.license = pkg.license
 
-  const metadataPath = join(tempDir, shortName)
-  writeFileSync(metadataPath, `${JSON.stringify(packument)}\n`)
-  const stamp = `${Date.now()}-${process.pid}`
-  metadataTempRemote = `${REMOTE_ROOT}/.metadata-${shortName}-${stamp}.tmp`
-  const tarballTempRemote = `${REMOTE_ROOT}/.tarball-${shortName}-${stamp}.tmp`
-
-  const remoteTarballDir = `${REMOTE_ROOT}/tarballs/${scope}/${shortName}`
-  const remoteTarballFinal = `${remoteTarballDir}/${tarballName}`
-  const remoteMetadataDir = `${REMOTE_ROOT}/${scope}`
-  const remoteMetadataFinal = `${remoteMetadataDir}/${shortName}`
-
-  run("ssh", [SSH_HOST, `mkdir -p '${remoteMetadataDir}' '${remoteTarballDir}' && chmod 755 '${remoteMetadataDir}' '${remoteTarballDir}'`])
-  upload(tarballLocal, tarballTempRemote)
-  run("ssh", [SSH_HOST, `chmod 644 '${tarballTempRemote}' && mv -f '${tarballTempRemote}' '${remoteTarballFinal}'`])
-  upload(metadataPath, metadataTempRemote)
-  run("ssh", [SSH_HOST, `chmod 644 '${metadataTempRemote}' && mv -f '${metadataTempRemote}' '${remoteMetadataFinal}'`])
-  uploadedMetadata = true
-
-  console.log(`published ${pkg.name}@${version}`)
-  console.log(`  ${tarballUrl}`)
-  console.log(`  ${REGISTRY_URL}/${encodeURIComponent(pkg.name)}`)
-} catch (error) {
-  if (!uploadedMetadata) restore()
-  if (metadataTempRemote) {
-    run("ssh", [SSH_HOST, `rm -f '${metadataTempRemote}'`], { allowFail: true })
+  const packageJsonPath = join(cwd, "package.json")
+  const lockPath = join(cwd, "package-lock.json")
+  if (!existsSync(packageJsonPath)) return fail(1, `no package.json in ${cwd}`)
+  let pkg
+  try {
+    pkg = JSON.parse(readFileSync(packageJsonPath, "utf8"))
+  } catch (error) {
+    return fail(1, error instanceof Error ? error.message : String(error))
   }
-  console.error(`publish failed: ${error.message}`)
-  process.exit(1)
-} finally {
-  rmSync(tempDir, { recursive: true, force: true })
+  if (!pkg.name || !pkg.version) return fail(1, "package.json needs name and version")
+  const m = /^@([a-z0-9][a-z0-9._-]*)\/([a-z0-9][a-z0-9._-]*)$/i.exec(pkg.name)
+  if (!m) return fail(1, `package name must be scoped @scope/name, got "${pkg.name}"`)
+  const scope = `@${m[1]}`
+  const shortName = m[2]
+
+  const packageSnapshot = readFileSync(packageJsonPath)
+  const lockSnapshot = existsSync(lockPath) ? readFileSync(lockPath) : null
+  const tempDir = mkdtempSync(join(tempRoot, `${shortName}-pack-`))
+  let uploadedMetadata = false
+  let metadataTempRemote = null
+  let version = pkg.version
+  let bumped = false
+
+  function restore() {
+    writeFileSync(packageJsonPath, packageSnapshot)
+    if (lockSnapshot) writeFileSync(lockPath, lockSnapshot)
+    else if (existsSync(lockPath)) rmSync(lockPath, { force: true })
+  }
+
+  try {
+    const existing = await fetchPackument(pkg.name)
+    const currentVersion = pkg.version
+    version = currentVersion
+
+    if (existing?.versions?.[currentVersion]) {
+      version = nextVersion(currentVersion, bump)
+      bumped = true
+      pkg.version = version
+      writeFileSync(packageJsonPath, `${JSON.stringify(pkg, null, 2)}\n`)
+      if (existsSync(lockPath)) {
+        const lock = JSON.parse(readFileSync(lockPath, "utf8"))
+        lock.version = version
+        if (lock.packages?.[""]) lock.packages[""].version = version
+        writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`)
+      }
+      log(`${pkg.name}: ${currentVersion} is already published, bumped to ${version}`)
+    }
+
+    run("npm", ["run", "check", "--if-present"])
+
+    run("npm", ["pack", "--pack-destination", tempDir, "--silent"])
+    const packed = readdirSync(tempDir).filter((f) => f.endsWith(".tgz"))
+    if (packed.length !== 1) throw new Error(`expected one packed tarball, got ${packed.join(", ")}`)
+    const tarballPath = join(tempDir, packed[0])
+    const tarballName = `${shortName}-${version}.tgz`
+    const tarballLocal = join(tempDir, tarballName)
+    renameSync(tarballPath, tarballLocal)
+    const tarball = readFileSync(tarballLocal)
+
+    const tarballUrl = `${registryUrl}/tarballs/${scope}/${shortName}/${tarballName}`
+    const versionMeta = {
+      ...pkg,
+      _id: `${pkg.name}@${version}`,
+      dist: {
+        tarball: tarballUrl,
+        shasum: sha1Hex(tarball),
+        integrity: sha512Base64(tarball),
+      },
+    }
+    const timestamp = now().toISOString()
+    const packument = existing ?? {
+      _id: pkg.name,
+      name: pkg.name,
+      "dist-tags": {},
+      versions: {},
+      time: { created: timestamp },
+    }
+    delete packument.readme
+    packument.name = pkg.name
+    packument._id = pkg.name
+    packument["dist-tags"] = { ...(packument["dist-tags"] ?? {}), latest: version }
+    packument.versions = { ...(packument.versions ?? {}), [version]: versionMeta }
+    packument.time = { ...(packument.time ?? { created: timestamp }), [version]: timestamp, modified: timestamp }
+    packument.modified = timestamp
+    if (pkg.description) packument.description = pkg.description
+    if (pkg.license) packument.license = pkg.license
+
+    const metadataPath = join(tempDir, shortName)
+    writeFileSync(metadataPath, `${JSON.stringify(packument)}\n`)
+    metadataTempRemote = `${REMOTE_ROOT}/.metadata-${shortName}-${stamp}.tmp`
+    const tarballTempRemote = `${REMOTE_ROOT}/.tarball-${shortName}-${stamp}.tmp`
+
+    const remoteTarballDir = `${REMOTE_ROOT}/tarballs/${scope}/${shortName}`
+    const remoteTarballFinal = `${remoteTarballDir}/${tarballName}`
+    const remoteMetadataDir = `${REMOTE_ROOT}/${scope}`
+    const remoteMetadataFinal = `${remoteMetadataDir}/${shortName}`
+
+    run("ssh", [sshHost, `mkdir -p '${remoteMetadataDir}' '${remoteTarballDir}' && chmod 755 '${remoteMetadataDir}' '${remoteTarballDir}'`])
+    upload(tarballLocal, tarballTempRemote)
+    run("ssh", [sshHost, `chmod 644 '${tarballTempRemote}' && mv -f '${tarballTempRemote}' '${remoteTarballFinal}'`])
+    upload(metadataPath, metadataTempRemote)
+    run("ssh", [sshHost, `chmod 644 '${metadataTempRemote}' && mv -f '${metadataTempRemote}' '${remoteMetadataFinal}'`])
+    uploadedMetadata = true
+
+    log(`published ${pkg.name}@${version}`)
+    log(`  ${tarballUrl}`)
+    log(`  ${registryUrl}/${encodeURIComponent(pkg.name)}`)
+    return { exitCode: 0, error: null, name: pkg.name, version, bumped }
+  } catch (error) {
+    if (!uploadedMetadata) restore()
+    if (metadataTempRemote) {
+      try {
+        run("ssh", [sshHost, `rm -f '${metadataTempRemote}'`], { allowFail: true })
+      } catch {
+        // Remote cleanup is best effort; the original failure is reported below.
+      }
+    }
+    const message = error instanceof Error ? error.message : String(error)
+    logError(`publish failed: ${message}`)
+    return { exitCode: 1, error: message, name: pkg.name, version, bumped }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+}
+
+const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href
+if (isMain) {
+  const result = await publishRegistry()
+  if (result.exitCode !== 0) process.exit(result.exitCode)
 }
