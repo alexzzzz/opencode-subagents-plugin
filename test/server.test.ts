@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import {
   createFakeNativeHelper,
   createServerFixture,
@@ -11,6 +14,41 @@ import { sha256Text } from "../src/hash.ts"
 import type { PermissionRule } from "../src/types.ts"
 
 const fixtures: ServerFixture[] = []
+const DENY_WRITE_RIGHTS = "*S-1-1-0:(WD,AD,WEA,WA)"
+
+function icacls(args: string[]): boolean {
+  return spawnSync("icacls", args, { stdio: "ignore", windowsHide: true }).status === 0
+}
+
+function denyWriteAcl(pathname: string): boolean {
+  return icacls([pathname, "/deny", DENY_WRITE_RIGHTS])
+}
+
+function restoreAcl(pathname: string): void {
+  icacls([pathname, "/remove:d", "*S-1-1-0"])
+}
+
+function canDenyWriteAcl(): boolean {
+  if (process.platform !== "win32" || process.arch !== "x64") return false
+  const dir = mkdtempSync(path.join(tmpdir(), "subagents-dacl-check-"))
+  const file = path.join(dir, "probe.txt")
+  try {
+    writeFileSync(file, "probe", "utf8")
+    const fileDenied = denyWriteAcl(file)
+    restoreAcl(file)
+    const dirDenied = denyWriteAcl(dir)
+    restoreAcl(dir)
+    return fileDenied && dirDenied
+  } catch {
+    return false
+  } finally {
+    restoreAcl(file)
+    restoreAcl(dir)
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+const daclDenySupported = canDenyWriteAcl()
 
 async function fixture(options: Parameters<typeof createServerFixture>[0] = {}): Promise<ServerFixture> {
   const value = await createServerFixture(options)
@@ -76,8 +114,9 @@ describe("server save orchestration", () => {
     expect(result.status).toBe("saved")
     if (result.status !== "saved") return
     expect(result.path).toBe(f.jsoncPath)
-    expect(native.writeAttempts).toBe(1)
+    expect(native.writeAttempts).toBeGreaterThan(0)
     expect(native.lastTemporary).toBe(f.jsoncPath)
+    expect(readdirSync(f.configDir)).toEqual(["opencode.jsonc"])
     expect(result.created).toBe(true)
     expect(result.backupPath).toBeNull()
     expect(result.masked).toBe(false)
@@ -662,7 +701,7 @@ describe("server read-only states", () => {
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
   })
 
-  test("blocks a non-writable configuration file", async () => {
+  test("blocks a configuration file with the read-only attribute", async () => {
     const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
     const f = await fixture({ files: { "opencode.jsonc": text } })
     chmodSync(f.jsoncPath, 0o444)
@@ -689,6 +728,7 @@ describe("server read-only states", () => {
         expect(saved.reason).toBe("The server configuration is not writable by the server process.")
       }
       expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+      expect(readdirSync(f.configDir)).toEqual(["opencode.jsonc"])
     } finally {
       chmodSync(f.jsoncPath, 0o666)
     }
@@ -731,6 +771,149 @@ describe("server read-only states", () => {
       reason: "No global override exists to reset.",
     })
   })
+})
+
+describe("configuration writability", () => {
+  test("checks a writable existing file without changing its content", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+
+    const snapshot = await f.handlers.snapshot({})
+
+    expect(snapshot.config.writable).toBe(true)
+    expect(snapshot.config.readOnlyReason).toBeNull()
+    const reviewer = snapshot.agents.find((agent) => agent.id === "reviewer")
+    expect(reviewer?.editable).toBe(true)
+    expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+    expect(readdirSync(f.configDir)).toEqual(["opencode.jsonc"])
+  })
+
+  test("probes a missing target directory and removes only its own probe file", async () => {
+    const f = await fixture({ files: { "keep.txt": "keep me" } })
+
+    const snapshot = await f.handlers.snapshot({})
+
+    expect(snapshot.config.writable).toBe(true)
+    expect(snapshot.config.readOnlyReason).toBeNull()
+    expect(readdirSync(f.configDir)).toEqual(["keep.txt"])
+    expect(readFileSync(path.join(f.configDir, "keep.txt"), "utf8")).toBe("keep me")
+  })
+
+  test("reports a missing target directory as read-only when the native probe fails", async () => {
+    const native = createFakeNativeHelper({ writeError: 5 })
+    const f = await fixture({ files: { "keep.txt": "keep me" }, nativeHelper: native })
+
+    const snapshot = await f.handlers.snapshot({})
+
+    expect(snapshot.config.writable).toBe(false)
+    expect(snapshot.config.readOnlyReason).toBe("The server configuration is not writable by the server process.")
+    expect(native.writeAttempts).toBeGreaterThan(0)
+    expect(readdirSync(f.configDir)).toEqual(["keep.txt"])
+
+    const saved = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: null,
+    })
+    expect(saved).toEqual({
+      status: "read-only",
+      path: f.defaultPath,
+      reason: "The server configuration is not writable by the server process.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(readdirSync(f.configDir)).toEqual(["keep.txt"])
+  })
+
+  test("does not remove an existing path when the directory probe fails to create one", async () => {
+    let probed: string | null = null
+    const native = createFakeNativeHelper({
+      writeError: 80,
+      onWrite: (pathname) => {
+        probed = pathname
+        writeFileSync(pathname, "existing", "utf8")
+      },
+    })
+    const f = await fixture({ files: { "keep.txt": "keep me" }, nativeHelper: native })
+
+    const snapshot = await f.handlers.snapshot({})
+
+    expect(snapshot.config.writable).toBe(false)
+    expect(probed).not.toBeNull()
+    expect(path.dirname(probed!)).toBe(f.configDir)
+    expect(readFileSync(probed!, "utf8")).toBe("existing")
+    expect(readFileSync(path.join(f.configDir, "keep.txt"), "utf8")).toBe("keep me")
+  })
+
+  test.skipIf(!daclDenySupported)("blocks an existing file whose DACL denies write access", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    try {
+      expect(denyWriteAcl(f.jsoncPath)).toBe(true)
+      const snapshot = await f.handlers.snapshot({})
+      expect(snapshot.config.writable).toBe(false)
+      expect(snapshot.config.readOnlyReason).toBe("The server configuration is not writable by the server process.")
+      const reviewer = snapshot.agents.find((agent) => agent.id === "reviewer")
+      expect(reviewer?.editable).toBe(false)
+      expect(reviewer?.readOnlyReason).toBe(snapshot.config.readOnlyReason)
+
+      const saved = await f.handlers.save({
+        id: "reviewer",
+        originalId: "reviewer",
+        description: "Changed",
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.jsoncPath,
+        baseHash: sha256Text(text),
+      })
+      expect(saved.status).toBe("read-only")
+      if (saved.status === "read-only") {
+        expect(saved.reason).toBe("The server configuration is not writable by the server process.")
+      }
+      expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+      expect(readdirSync(f.configDir)).toEqual(["opencode.jsonc"])
+    } finally {
+      restoreAcl(f.jsoncPath)
+    }
+  }, 20_000)
+
+  test.skipIf(!daclDenySupported)("reports a missing target in an unwritable directory as read-only", async () => {
+    const f = await fixture({ files: { "keep.txt": "keep me" } })
+    try {
+      expect(denyWriteAcl(f.configDir)).toBe(true)
+      const snapshot = await f.handlers.snapshot({})
+      expect(snapshot.config.writable).toBe(false)
+      expect(snapshot.config.readOnlyReason).toBe("The server configuration is not writable by the server process.")
+      const general = snapshot.agents.find((agent) => agent.id === "general")
+      expect(general?.editable).toBe(false)
+      expect(general?.readOnlyReason).toBe(snapshot.config.readOnlyReason)
+
+      const saved = await f.handlers.save({
+        id: "writer",
+        originalId: null,
+        description: "Writes",
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.defaultPath,
+        baseHash: null,
+      })
+      expect(saved.status).toBe("read-only")
+      if (saved.status === "read-only") {
+        expect(saved.reason).toBe("The server configuration is not writable by the server process.")
+      }
+      expect(existsSync(f.jsoncPath)).toBe(false)
+      expect(readdirSync(f.configDir)).toEqual(["keep.txt"])
+      expect(readFileSync(path.join(f.configDir, "keep.txt"), "utf8")).toBe("keep me")
+    } finally {
+      restoreAcl(f.configDir)
+    }
+  }, 20_000)
 })
 
 describe("server remove orchestration", () => {
@@ -783,10 +966,14 @@ describe("server remove orchestration", () => {
 describe("server persistence failure mapping", () => {
   test("returns conflict when an external file appears before exclusive creation", async () => {
     const external = JSON.stringify({ external: true })
+    let targetPath = ""
     const native = createFakeNativeHelper({
-      onWrite: (target) => writeFileSync(target, external, "utf8"),
+      onWrite: (target) => {
+        if (target === targetPath) writeFileSync(target, external, "utf8")
+      },
     })
     const f = await fixture({ nativeHelper: native })
+    targetPath = f.defaultPath
     const result = await f.handlers.save({
       id: "writer",
       originalId: null,
@@ -805,15 +992,19 @@ describe("server persistence failure mapping", () => {
       currentHash: sha256Text(external),
       message: "The configuration changed on disk after this edit session started.",
     })
-    expect(native.writeAttempts).toBe(1)
+    expect(native.lastTemporary).toBe(f.defaultPath)
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(external)
     expect(f.host.reloadCalls).toBe(0)
     expect(await listBackups(f.jsoncPath)).toEqual([])
   })
 
   test("maps a failed exclusive creation of a new configuration", async () => {
-    const native = createFakeNativeHelper({ writeError: 5 })
+    let targetPath = ""
+    const native = createFakeNativeHelper({
+      writeError: (pathname) => (pathname === targetPath ? 5 : undefined),
+    })
     const f = await fixture({ nativeHelper: native })
+    targetPath = f.defaultPath
     const result = await f.handlers.save({
       id: "writer",
       originalId: null,
@@ -835,6 +1026,7 @@ describe("server persistence failure mapping", () => {
       recoveryRequired: false,
     })
     expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(readdirSync(f.configDir)).toEqual([])
     expect(f.host.reloadCalls).toBe(0)
   })
 

@@ -7,7 +7,8 @@ import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native
 import {
   defaultJSONCPath,
   exists,
-  isWritable,
+  isDirectoryWritable,
+  isFileWritable,
   jsonDocumentPaths,
   resolveGlobalConfigDir,
 } from "./paths.ts"
@@ -86,7 +87,7 @@ type ManagerState = {
 async function buildSnapshotFor(ctx: ServerContext, state: ManagerState): Promise<SnapshotOutput> {
   const sources = await discoverSources(state.configDir)
   const primaryPath = await resolvePrimaryPath(state.configDir)
-  const writable = await configurationWritable(state.configDir, primaryPath)
+  const writable = await configurationWritable(state.configDir, primaryPath, state.helper)
   const agents = (await ctx.agent.list()).data
   const effective: EffectiveAgentInput[] = agents.map((agent) => ({
     id: agent.id,
@@ -121,10 +122,14 @@ async function resolvePrimaryPath(configDir: string): Promise<string> {
   return defaultJSONCPath(configDir)
 }
 
-async function configurationWritable(configDir: string, primaryPath: string): Promise<boolean> {
-  if (await exists(primaryPath)) return isWritable(primaryPath)
-  if (await exists(configDir)) return isWritable(configDir)
-  return isWritable(path.dirname(configDir))
+async function configurationWritable(
+  configDir: string,
+  primaryPath: string,
+  native: NativeHelper | null,
+): Promise<boolean> {
+  if (await exists(primaryPath)) return isFileWritable(primaryPath)
+  if (await exists(configDir)) return isDirectoryWritable(configDir, native)
+  return isDirectoryWritable(path.dirname(configDir), native)
 }
 
 async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveInput): Promise<SaveResult> {
@@ -305,7 +310,7 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
       reason: "No global override exists to reset.",
     }
   }
-  if (!(await configurationWritable(state.configDir, input.targetPath))) {
+  if (!(await configurationWritable(state.configDir, input.targetPath, state.helper))) {
     return { status: "read-only", path: input.targetPath, reason: "The server configuration is not writable by the server process." }
   }
 
@@ -460,7 +465,7 @@ async function prepareEdit(
       result: { status: "read-only", path: input.targetPath, reason: state.native.error ?? "The native helper is unavailable." },
     }
   }
-  if (!(await configurationWritable(state.configDir, input.targetPath))) {
+  if (!(await configurationWritable(state.configDir, input.targetPath, state.helper))) {
     return {
       status: "not-ready",
       result: { status: "read-only", path: input.targetPath, reason: "The server configuration is not writable by the server process." },

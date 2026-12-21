@@ -271,6 +271,8 @@ Save is disabled before any transaction when any of these conditions holds:
 - The server configuration is not writable by the server process.
 - The dialog is connected to a server that cannot be written.
 
+Writability is decided by an actual write-access probe before Save starts. An existing target is opened for write access without truncation and closed immediately, proving file ACL write access without changing content. A missing target is checked by creating and then immediately removing a unique protected probe file in the target directory through the native helper, proving directory create permission. Any probe failure produces the existing read-only reason before a transaction or lock begins, and the dialog disables Save with that reason. Probe cleanup removes only the probe file the plugin created.
+
 The UI shows the reason and the target path. It never falls back to a local file, `fs.rename`, PowerShell, or a whole-file write.
 
 ## Validation
@@ -300,6 +302,7 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - Native helper creation and replacement on Windows x64, including sharing violations and ACL equality.
 - Reload timeout and unconfirmed state.
 - Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
+- Writability probes for a writable existing file, a read-only-attribute file, a Windows DACL-denied file, and a missing target with a writable or unwritable directory.
 
 The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, confirm a built-in collision and rename warning, inspect a multi-source agent, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
 
