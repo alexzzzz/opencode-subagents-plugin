@@ -3,14 +3,8 @@ import type { Context } from "@opencode/plugin/tui/context"
 import type { KeyEvent, TextareaRenderable } from "@opentui/core"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { SubagentManagerRpc } from "./rpc.ts"
-import type {
-  AgentState,
-  EffectiveAgent,
-  ManagerSnapshot,
-  PermissionEffect,
-  PermissionRule,
-  SaveResult,
-} from "./types.ts"
+import type { SaveResult, SnapshotOutput } from "./rpc.ts"
+import type { EffectiveAgent, PermissionEffect, PermissionRule } from "./types.ts"
 import {
   defaultDraftID,
   draftEquals,
@@ -82,7 +76,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   const busy = props.busy
   const setBusy = props.setBusy
   const rpc = context.client.rpc(SubagentManagerRpc)
-  const [snapshot, setSnapshot] = createSignal<ManagerSnapshot | null>(null)
+  const [snapshot, setSnapshot] = createSignal<SnapshotOutput | null>(null)
   const [models, setModels] = createSignal<ModelInfoLike[]>([])
   const [selectedID, setSelectedID] = createSignal<string | null>(null)
   const [draft, setDraft] = createSignal<Draft>(emptyDraft())
@@ -440,7 +434,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       const location = context.location ?? context.data.location.default()
       await context.data.location.model.sync(location)
       const modelList = (context.data.location.model.list(location) ?? []) as ModelInfoLike[]
-      const snap = (await rpc.snapshot({})) as ManagerSnapshot
+      const snap: SnapshotOutput = await rpc.snapshot({})
       setModels(modelList)
       setSnapshot(snap)
       const target = selectID === null ? null : snap.agents.find((agent) => agent.id.toLowerCase() === selectID.toLowerCase())
@@ -812,12 +806,12 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     </box>
   )
 
-  function Header(props: { snapshot: ManagerSnapshot | null; width: number; colors: typeof colors }) {
+  function Header(props: { snapshot: SnapshotOutput | null; width: number; colors: typeof colors }) {
     return (
       <box flexDirection="column" gap={0}>
         <text fg={colors.text}>Subagent Manager</text>
         <Show when={props.snapshot}>
-          {(snap: () => ManagerSnapshot) => (
+          {(snap: () => SnapshotOutput) => (
             <>
               <text fg={colors.muted} wrapMode="none">
                 Server v{snap().server.version} · {snap().server.platform}/{snap().server.arch} · Save is explicit

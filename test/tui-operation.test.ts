@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { buildRemoveRequest, buildSaveRequest } from "../src/tui/operation.ts"
-import type { AgentState, ManagerSnapshot, PermissionRule } from "../src/types.ts"
+import type { AgentState, SnapshotOutput } from "../src/rpc.ts"
+import type { PermissionRule } from "../src/types.ts"
 
 const allowEdit: PermissionRule = { action: "edit", resource: "*", effect: "allow" }
 
@@ -26,7 +27,7 @@ function agent(overrides: Partial<AgentState> = {}): AgentState {
   }
 }
 
-function snapshot(overrides: Partial<ManagerSnapshot["config"]> = {}): ManagerSnapshot {
+function snapshot(overrides: Partial<SnapshotOutput["config"]> = {}): SnapshotOutput {
   return {
     server: { version: "2.4.1", platform: "win32", arch: "x64" },
     config: {

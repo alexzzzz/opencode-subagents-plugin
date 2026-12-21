@@ -1,4 +1,5 @@
-import type { AgentProfile, AgentState, ManagerSnapshot, PermissionRule } from "../types.ts"
+import type { AgentState, SnapshotOutput } from "../rpc.ts"
+import type { AgentProfile, PermissionRule } from "../types.ts"
 import { copyRule, type Draft } from "./draft.ts"
 
 export type SaveOperation = Readonly<{
@@ -24,7 +25,7 @@ export type OperationRequest = SaveOperation | RemoveOperation
 export function buildSaveRequest(input: {
   draft: Draft
   agent: AgentState | null
-  snapshot: ManagerSnapshot
+  snapshot: SnapshotOutput
 }): SaveOperation {
   const permissions: PermissionRule[] = input.draft.permissions.map(copyRule)
   Object.freeze(permissions)

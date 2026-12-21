@@ -2,7 +2,7 @@ import { createRequire } from "node:module"
 import { readFile } from "node:fs/promises"
 import { sha256File } from "./hash.ts"
 import { nativeHelperPaths } from "./paths.ts"
-import type { NativeStatus } from "./types.ts"
+import type { NativeStatus } from "./rpc.ts"
 
 export type NativeResult = {
   ok: boolean
