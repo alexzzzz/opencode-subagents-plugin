@@ -36,13 +36,13 @@ import {
 } from "./tui/permissions.ts"
 import { buildRemoveRequest, buildSaveRequest, type OperationRequest } from "./tui/operation.ts"
 import {
-  beginOperation,
+  errorMessage,
   failureHint as failureHintFor,
-  failurePath,
   failureSaveRetryEnabled,
   failureTitle,
   loadRetryOnClose,
   recordFailure,
+  recordResultFailure,
   type FailedOperation,
 } from "./tui/failure.ts"
 
@@ -352,7 +352,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     const request = buildRemoveRequest(agent)
     if (request === null) return
     setBusy(true)
-    setFailure(beginOperation())
+    setFailure(null)
     setStatus("Removing…")
     try {
       const result = await rpc.remove({
@@ -362,7 +362,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       })
       handleResult(result, request)
     } catch (error) {
-      setFailure(recordFailure("remove", error instanceof Error ? error.message : String(error), request.targetPath))
+      setFailure(recordFailure("remove", errorMessage(error), request.targetPath))
       setView("failure")
     } finally {
       setBusy(false)
@@ -396,7 +396,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     if (!snap) return
     const request = buildSaveRequest({ draft: draft(), agent: selectedAgent(), snapshot: snap })
     setBusy(true)
-    setFailure(beginOperation())
+    setFailure(null)
     setStatus("Saving…")
     try {
       const result = await rpc.save({
@@ -407,7 +407,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       })
       handleResult(result, request)
     } catch (error) {
-      setFailure(recordFailure("save", error instanceof Error ? error.message : String(error), request.targetPath))
+      setFailure(recordFailure("save", errorMessage(error), request.targetPath))
       setView("failure")
     } finally {
       setBusy(false)
@@ -436,7 +436,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       return
     }
     if (result.status === "read-only") {
-      setFailure(recordFailure(request.kind, result.reason, failurePath(result.path, request.targetPath)))
+      setFailure(recordResultFailure(request.kind, result, request.targetPath))
       setView("failure")
       return
     }
@@ -452,7 +452,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       setView("main")
       return
     }
-    setFailure(recordFailure(request.kind, `${result.stage}: ${result.message}`, failurePath(result.path, request.targetPath)))
+    setFailure(recordResultFailure(request.kind, result, request.targetPath))
     setView("failure")
   }
 
@@ -461,7 +461,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     const descriptor = unconfirmedDescriptor()
     if (descriptor === null) return
     setBusy(true)
-    setFailure(beginOperation())
+    setFailure(null)
     setStatus("Rechecking reload…")
     const kind = descriptor.kind === "save" ? "save" : "remove"
     try {
@@ -479,18 +479,12 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       } else if (result.status === "reload-unconfirmed") {
         setStatus(result.message)
         context.ui.toast.show({ title: "Subagent Manager", message: result.message, variant: "warning" })
-      } else if (result.status === "conflict") {
-        setFailure(recordFailure(kind, result.message, failurePath(result.path, descriptor.path)))
-        setView("failure")
-      } else if (result.status === "read-only") {
-        setFailure(recordFailure(kind, result.reason, failurePath(result.path, descriptor.path)))
-        setView("failure")
       } else {
-        setFailure(recordFailure(kind, `${result.stage}: ${result.message}`, failurePath(result.path, descriptor.path)))
+        setFailure(recordResultFailure(kind, result, descriptor.path))
         setView("failure")
       }
     } catch (error) {
-      setFailure(recordFailure(kind, error instanceof Error ? error.message : String(error), descriptor.path))
+      setFailure(recordFailure(kind, errorMessage(error), descriptor.path))
       setView("failure")
     } finally {
       setBusy(false)
@@ -498,7 +492,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   }
 
   async function refresh(selectID: string | null = selectedID()) {
-    setFailure(beginOperation())
+    setFailure(null)
     try {
       const location = context.location ?? context.data.location.default()
       await context.data.location.model.sync(location)
@@ -518,7 +512,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
         setBaseline(emptyDraft())
       }
     } catch (error) {
-      setFailure(recordFailure("load", error instanceof Error ? error.message : String(error)))
+      setFailure(recordFailure("load", errorMessage(error)))
       setView("failure")
     }
   }
@@ -556,7 +550,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       if (loadRetryOnClose(failed)) {
         void refresh(selectedID())
       } else {
-        setFailure(beginOperation())
+        setFailure(null)
       }
       return
     }

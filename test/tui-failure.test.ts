@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import {
-  beginOperation,
   failureHint,
   failurePath,
   failureSaveRetryEnabled,
@@ -46,11 +45,6 @@ describe("failed operation record", () => {
     })
   })
 
-  test("starting a new operation clears the recorded failure", () => {
-    const failed = recordFailure("remove", "lock busy", "C:/config/opencode.jsonc")
-    expect(failed.kind).toBe("remove")
-    expect(beginOperation()).toBeNull()
-  })
 })
 
 describe("failure title", () => {
@@ -89,9 +83,11 @@ describe("failure hint selection", () => {
   })
 
   test("offers only closing for a removal failure even when the draft is dirty and saveable", () => {
-    expect(failureHint(recordFailure("remove", "lock busy"), { retrySave: false, busy: false })).toBe(
-      "The target was left unchanged or is recoverable from its protected backup. Press Esc to close this message.",
+    const hint = failureHint(recordFailure("remove", "lock busy"), { retrySave: false, busy: false })
+    expect(hint).toBe(
+      "The agent was not removed. The target was left unchanged or is recoverable from its protected backup. Press Esc to close this message.",
     )
+    expect(hint).not.toContain("Ctrl+S")
   })
 
   test("offers retry for a failed initial load without save-failure wording", () => {

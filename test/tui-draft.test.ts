@@ -215,6 +215,11 @@ describe("read-only banner path selection", () => {
     expect(readOnlyBannerPath(snapshot(), sourceOnly)).toBe("C:/config/agents/reviewer.md")
   })
 
+  test("states the project or system source kind for an effective-only agent whose path the host does not expose", () => {
+    const proj = effectiveOnlyAgent("proj")
+    expect(readOnlyBannerPath(writableSnapshot([proj]), proj)).toBe("project or system configuration (no global source)")
+  })
+
   test("uses the default global JSONC target path for a new profile", () => {
     expect(readOnlyBannerPath(snapshot(), null)).toBe("C:/config/opencode.jsonc")
   })

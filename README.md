@@ -61,4 +61,4 @@ Unit tests use temporary fixtures. They never touch the real global configuratio
 
 ## Publishing
 
-Publish to the private registry with `bun run publish:registry`. The script bumps the patch version when the current one is already published, runs `npm run check`, packs the tarball, and uploads it over SSH to the registry host.
+Publishing to the private registry is documented in [`AGENTS.md`](AGENTS.md#publishing).
