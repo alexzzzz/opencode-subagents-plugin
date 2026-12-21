@@ -2,11 +2,30 @@ import { describe, expect, test } from "bun:test"
 import {
   beginOperation,
   failureHint,
+  failurePath,
   failureSaveRetryEnabled,
   failureTitle,
   loadRetryOnClose,
   recordFailure,
 } from "../src/tui/failure.ts"
+
+describe("failure path selection", () => {
+  test("uses the structured result path when present", () => {
+    expect(failurePath("C:/config/opencode.json", "C:/config/opencode.jsonc")).toBe("C:/config/opencode.json")
+  })
+
+  test("falls back to the operation target when the structured path is absent or empty", () => {
+    expect(failurePath(null, "C:/config/opencode.jsonc")).toBe("C:/config/opencode.jsonc")
+    expect(failurePath(undefined, "C:/config/opencode.jsonc")).toBe("C:/config/opencode.jsonc")
+    expect(failurePath("", "C:/config/opencode.jsonc")).toBe("C:/config/opencode.jsonc")
+  })
+
+  test("returns no path when neither the structured result nor the fallback has one", () => {
+    expect(failurePath(null, null)).toBeNull()
+    expect(failurePath(undefined)).toBeNull()
+    expect(failurePath("")).toBeNull()
+  })
+})
 
 describe("failed operation record", () => {
   test("records kind, message, and available target path for save, removal, and initial load", () => {

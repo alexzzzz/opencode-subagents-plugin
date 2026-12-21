@@ -6,6 +6,12 @@ export type FailedOperation = Readonly<{
   targetPath: string | null
 }>
 
+export function failurePath(resultPath: string | null | undefined, fallback: string | null = null): string | null {
+  if (typeof resultPath === "string" && resultPath.length > 0) return resultPath
+  if (typeof fallback === "string" && fallback.length > 0) return fallback
+  return null
+}
+
 export function beginOperation(): null {
   return null
 }
