@@ -1,4 +1,13 @@
-import { applyEdits, modify, parse, type FormattingOptions, type ParseError } from "jsonc-parser"
+import {
+  applyEdits,
+  findNodeAtLocation,
+  modify,
+  parse,
+  parseTree,
+  type FormattingOptions,
+  type ParseError,
+  type ParseOptions,
+} from "jsonc-parser"
 import type { AgentProfile } from "./types.ts"
 import { builtinMode, findSubagentPermissionReferences } from "./identity.ts"
 
@@ -9,13 +18,26 @@ export type ParsedDocument = {
   errors: ParseError[]
 }
 
+const JSONC_PARSE_OPTIONS: ParseOptions = {
+  allowTrailingComma: true,
+  disallowComments: false,
+  allowEmptyContent: true,
+}
+
+const BOM = "\uFEFF"
+
+function splitBom(text: string): { body: string; bom: boolean } {
+  return text.startsWith(BOM) ? { body: text.slice(1), bom: true } : { body: text, bom: false }
+}
+
+function joinBom(text: string, bom: boolean): string {
+  return bom ? BOM + text : text
+}
+
 export function parseJsonc(text: string): ParsedDocument {
   const errors: ParseError[] = []
-  const value = parse(text, errors, {
-    allowTrailingComma: true,
-    disallowComments: false,
-    allowEmptyContent: true,
-  })
+  const { body } = splitBom(text)
+  const value = parse(body, errors, JSONC_PARSE_OPTIONS)
   return { value, errors }
 }
 
@@ -77,9 +99,10 @@ export type ApplyAgentEditResult = {
 }
 
 export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult {
-  const before = parseJsoncStrict(input.text)
-  const formatting = detectFormatting(input.text)
-  let text = input.text
+  const { body: inputText, bom } = splitBom(input.text)
+  const before = parseJsoncStrict(inputText)
+  const formatting = detectFormatting(inputText)
+  let text = inputText
   const referencePaths: JsonPath[] = []
 
   const existing = input.originalId === null ? null : getAgentEntry(before, input.originalId)
@@ -97,28 +120,50 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
     text = applyModify(text, ["agents", input.profile.id], entry, formatting)
     change = { kind: "create", targetKey: input.profile.id }
   } else if (renaming) {
-    const nextEntry: Record<string, unknown> = { ...existing.entry, mode: targetMode }
-    applyProfileToEntry(nextEntry, input.profile)
-    // Add the new key before removing the old one so a single-key agents
-    // object never passes through an invalid intermediate document.
-    text = applyModify(text, ["agents", input.profile.id], nextEntry, formatting)
-    text = applyModify(text, ["agents", existing.key], undefined, formatting)
+    const entry = existing.entry
+    text = applyModify(text, ["agents", existing.key, "description"], input.profile.description, formatting)
+    if (Object.hasOwn(entry, "system") || input.profile.system !== "") {
+      text = applyModify(text, ["agents", existing.key, "system"], input.profile.system, formatting)
+    }
+    text = setOrRemoveEntryField(
+      text,
+      existing.key,
+      "model",
+      input.profile.model === null ? undefined : input.profile.model,
+      formatting,
+    )
+    text = setOrRemoveEntryField(
+      text,
+      existing.key,
+      "permissions",
+      input.profile.permissions.length === 0 ? undefined : input.profile.permissions,
+      formatting,
+    )
+    text = applyModify(text, ["agents", existing.key, "mode"], targetMode, formatting)
+    // Rename the key token in source instead of rebuilding the entry from a
+    // plain object, so comments and layout inside the entry survive.
+    text = renameAgentKeyByRange(text, existing.key, input.profile.id)
     change = { kind: "rename", oldKey: existing.key, newKey: input.profile.id, referencePaths }
   } else {
     const entry = existing.entry
-    const changes: Array<[JsonPath, unknown]> = [
-      [["agents", existing.key, "description"], input.profile.description],
-    ]
+    text = applyModify(text, ["agents", existing.key, "description"], input.profile.description, formatting)
     if (Object.hasOwn(entry, "system") || input.profile.system !== "") {
-      changes.push([["agents", existing.key, "system"], input.profile.system])
+      text = applyModify(text, ["agents", existing.key, "system"], input.profile.system, formatting)
     }
-    changes.push(
-      [["agents", existing.key, "model"], input.profile.model === null ? undefined : input.profile.model],
-      [["agents", existing.key, "permissions"], input.profile.permissions.length === 0 ? undefined : input.profile.permissions],
+    text = setOrRemoveEntryField(
+      text,
+      existing.key,
+      "model",
+      input.profile.model === null ? undefined : input.profile.model,
+      formatting,
     )
-    for (const [path, value] of changes) {
-      text = applyModify(text, path, value, formatting)
-    }
+    text = setOrRemoveEntryField(
+      text,
+      existing.key,
+      "permissions",
+      input.profile.permissions.length === 0 ? undefined : input.profile.permissions,
+      formatting,
+    )
     change = { kind: "edit", targetKey: existing.key }
   }
 
@@ -136,7 +181,7 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
 
   const targetKey = findAgentKey(after, input.profile.id)
   if (targetKey === null) throw new Error(`Agent "${input.profile.id}" was not written to the target document.`)
-  return { text, before, after, changedPaths, targetKey }
+  return { text: joinBom(text, bom), before, after, changedPaths, targetKey }
 }
 
 export type ApplyAgentRemoveInput = {
@@ -153,19 +198,26 @@ export type ApplyAgentRemoveResult = {
 }
 
 export function applyAgentRemove(input: ApplyAgentRemoveInput): ApplyAgentRemoveResult {
-  const before = parseJsoncStrict(input.text)
+  const { body: inputText, bom } = splitBom(input.text)
+  const before = parseJsoncStrict(inputText)
   const existing = getAgentEntry(before, input.id)
   if (existing === null) throw new Error(`Agent "${input.id}" was not found in the target document.`)
-  const formatting = detectFormatting(input.text)
-  let text = applyModify(input.text, ["agents", existing.key], undefined, formatting)
-  let after = parseJsonc(text)
-  if (after.errors.length > 0) {
-    // jsonc-parser leaves a stray comma when the removed property was the
-    // only member of an object. Replacing the agents map is the safe fallback;
-    // comments inside that subtree can be lost, which removal already permits.
-    const agents = isPlainObject(before) && isPlainObject(before.agents) ? { ...before.agents } : {}
-    delete agents[existing.key]
-    text = applyModify(input.text, ["agents"], agents, formatting)
+  const formatting = detectFormatting(inputText)
+  let text = removeObjectPropertyByRange(inputText, ["agents"], existing.key)
+  let after: ParsedDocument
+  if (text === null) {
+    text = applyModify(inputText, ["agents", existing.key], undefined, formatting)
+    after = parseJsonc(text)
+    if (after.errors.length > 0) {
+      // jsonc-parser leaves a stray comma when the removed property was the
+      // only member of an object. Replacing the agents map is the safe fallback;
+      // comments inside that subtree can be lost, which removal already permits.
+      const agents = isPlainObject(before) && isPlainObject(before.agents) ? { ...before.agents } : {}
+      delete agents[existing.key]
+      text = applyModify(inputText, ["agents"], agents, formatting)
+      after = parseJsonc(text)
+    }
+  } else {
     after = parseJsonc(text)
   }
   if (after.errors.length > 0) {
@@ -173,7 +225,102 @@ export function applyAgentRemove(input: ApplyAgentRemoveInput): ApplyAgentRemove
     throw new Error(`JSONC parse error at offset ${first.offset}: ${first.error}`)
   }
   const changedPaths = assertOnlyIntendedAgentChanges(before, after.value, { kind: "remove", oldKey: existing.key })
-  return { text, before, after: after.value, changedPaths }
+  return { text: joinBom(text, bom), before, after: after.value, changedPaths }
+}
+
+function setOrRemoveEntryField(
+  text: string,
+  entryKey: string,
+  field: string,
+  value: unknown,
+  formatting: FormattingOptions,
+): string {
+  if (value !== undefined) return applyModify(text, ["agents", entryKey, field], value, formatting)
+  return (
+    removeObjectPropertyByRange(text, ["agents", entryKey], field) ??
+    applyModify(text, ["agents", entryKey, field], undefined, formatting)
+  )
+}
+
+function renameAgentKeyByRange(text: string, oldKey: string, newKey: string): string {
+  const root = parseTree(text, undefined, JSONC_PARSE_OPTIONS)
+  const agents = root === undefined ? undefined : findNodeAtLocation(root, ["agents"])
+  const property = agents?.children?.find((child) => child.type === "property" && child.children?.[0]?.value === oldKey)
+  const keyNode = property?.children?.[0]
+  if (keyNode === undefined) throw new Error(`Agent "${oldKey}" was not found in the target document.`)
+  return applyEdits(text, [{ offset: keyNode.offset, length: keyNode.length, content: JSON.stringify(newKey) }])
+}
+
+/**
+ * Removes only the target property node and one adjacent comma from the
+ * containing object source text, leaving sibling entries, comments, and
+ * whitespace intact. Returns null when the target is the only member (caller
+ * uses the safe fallback).
+ */
+function removeObjectPropertyByRange(text: string, parentPath: JsonPath, key: string): string | null {
+  const root = parseTree(text, undefined, JSONC_PARSE_OPTIONS)
+  if (root === undefined) return null
+  const parent = findNodeAtLocation(root, parentPath)
+  if (parent === undefined || parent.type !== "object" || parent.children === undefined) return null
+  const property = parent.children.find((child) => child.type === "property" && child.children?.[0]?.value === key)
+  if (property === undefined) return null
+  if (parent.children.length <= 1) return null
+  const index = parent.children.indexOf(property)
+  const previous = index > 0 ? parent.children[index - 1] : undefined
+  const next = index < parent.children.length - 1 ? parent.children[index + 1] : undefined
+  const propertyEnd = property.offset + property.length
+  const forwardLimit = next !== undefined ? next.offset : parent.offset + parent.length
+  const commaOffset =
+    findCommaOffset(text, propertyEnd, forwardLimit) ??
+    (previous !== undefined
+      ? findLastCommaOffset(text, previous.offset + previous.length, property.offset)
+      : null)
+  if (commaOffset === null) return null
+  return applyEdits(text, [
+    { offset: property.offset, length: property.length, content: "" },
+    { offset: commaOffset, length: 1, content: "" },
+  ])
+}
+
+function findCommaOffset(text: string, start: number, end: number): number | null {
+  const scanned = scanTriviaRegion(text, start, end)
+  return scanned.commas.length > 0 ? scanned.commas[0]! : null
+}
+
+function findLastCommaOffset(text: string, start: number, end: number): number | null {
+  const scanned = scanTriviaRegion(text, start, end)
+  return scanned.commas.length > 0 ? scanned.commas[scanned.commas.length - 1]! : null
+}
+
+/** Collects commas outside strings and comments in a JSONC separator region. */
+function scanTriviaRegion(text: string, start: number, end: number): { commas: number[] } {
+  const commas: number[] = []
+  let index = start
+  while (index < end) {
+    const char = text[index]!
+    if (/\s/.test(char)) {
+      index++
+      continue
+    }
+    if (char === "/" && text[index + 1] === "/") {
+      index += 2
+      while (index < end && text[index] !== "\n" && text[index] !== "\r") index++
+      continue
+    }
+    if (char === "/" && text[index + 1] === "*") {
+      index += 2
+      while (index < end && !(text[index] === "*" && text[index + 1] === "/")) index++
+      index = Math.min(index + 2, end)
+      continue
+    }
+    if (char === ",") {
+      commas.push(index)
+      index++
+      continue
+    }
+    index++
+  }
+  return { commas }
 }
 
 function buildNewEntry(profile: AgentProfile, mode: "subagent" | "primary"): Record<string, unknown> {
@@ -185,15 +332,6 @@ function buildNewEntry(profile: AgentProfile, mode: "subagent" | "primary"): Rec
   if (profile.model !== null) entry.model = profile.model
   if (profile.permissions.length > 0) entry.permissions = profile.permissions
   return entry
-}
-
-function applyProfileToEntry(entry: Record<string, unknown>, profile: AgentProfile): void {
-  entry.description = profile.description
-  if (profile.system !== "" || Object.hasOwn(entry, "system")) entry.system = profile.system
-  if (profile.model === null) delete entry.model
-  else entry.model = profile.model
-  if (profile.permissions.length === 0) delete entry.permissions
-  else entry.permissions = profile.permissions
 }
 
 function applyModify(text: string, path: JsonPath, value: unknown, formatting: FormattingOptions): string {
