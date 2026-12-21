@@ -75,6 +75,8 @@ A new profile always uses `mode: "subagent"`. The manager does not edit `mode`, 
 
 `model: null` means inherit the parent session model. An explicit model is stored as `provider/model` with an optional `#variant`.
 
+System prompt ownership follows key presence. An entry without a `system` key inherits the bundled or lower-source prompt: saving it with an empty edited prompt leaves the key absent. An entry that has a `system` key keeps an explicit value, including an empty string. A new entry omits the `system` key when its prompt is empty. The dialog shows the inherited effective system prompt as an informational hint for an entry that does not own one; the hint is never written back as an override, and typing text adds ownership.
+
 ## Identity rules
 
 - New and renamed IDs use lower-case kebab-case.
@@ -83,7 +85,7 @@ A new profile always uses `mode: "subagent"`. The manager does not edit `mode`, 
 - IDs compare case-insensitively and duplicates are rejected.
 - An existing non-conforming ID stays editable while the ID is unchanged. The format applies to new IDs and renames.
 - `description` is required and must not be empty.
-- The system prompt may be empty.
+- The system prompt may be empty. Its key presence preserves ownership as described under the data model.
 
 Creating a new override for a visible built-in ID, or renaming an existing profile to a visible built-in ID, requires a dedicated confirmation view before Save proceeds. Cancelling confirmation returns to editing with the draft intact. Saving writes or opens the visible built-in agent as a global override. Hidden `title`, `summary`, and `compaction` agents are not listed or edited.
 
@@ -115,11 +117,11 @@ The profile form contains:
 - Agent ID.
 - Description.
 - Model row with the current model and a "Choose model" action.
-- System prompt textarea.
+- System prompt textarea. For an entry that does not own a system prompt, the inherited effective prompt appears as a read-only hint; the editable draft stays empty and typing text adds ownership.
 - Permission summary with the rule count and an "Edit permissions" action.
 - Save, Cancel, and Delete or Reset actions.
 
-Read-only profiles show a banner that names the reason. A multi-source agent also lists every contributing source path in precedence order and marks the highest-precedence source. Fields and destructive actions are disabled before Save can start.
+Read-only profiles show a banner that names the reason. A multi-source agent also lists every contributing source path in precedence order and marks the highest-precedence source. Fields and destructive actions are disabled before Save can start. Save is also disabled when the draft is unchanged.
 
 ### Model picker
 
@@ -203,6 +205,8 @@ An existing target is published by creating a protected backup with a non-config
 
 A missing target is created directly at its path by the native helper's exclusive protected creation operation (`CREATE_NEW` with a protected DACL), which writes and flushes the content. The server then verifies the resulting target hash. If the target exists when creation is attempted, the save returns a conflict and leaves the external file untouched. A failed attempt removes only output created by that attempt. Plain filesystem rename is never used to publish the new configuration.
 
+Before taking the lock, the server applies the edit to the current target content. When the edited document would be identical, the save is a no-op: it performs no locking, file write, backup, watcher subscription, or reload verification, and does not report a reload. The dialog disables Save for an unchanged draft, and the server still treats identical edited text as unchanged when called directly.
+
 The dialog is busy for the whole operation. Duplicate Save, field edits, Cancel, and close are disabled until it settles.
 
 ### Conflict
@@ -231,7 +235,7 @@ A successful global save remains saved when a project, system, or managed source
 - Keep backups beside the config with the same protection as the target. Never write backups to the repository or logs.
 - Do not write `permissions: []` as a reset. It adds no rules and does not clear inherited rules.
 - Detect V1 versus V2 before editing. Never mix V1 and V2 fields in one partial rewrite.
-- Treat a global edit as successful only after reload verification. Report success only for the verified result.
+- Treat a changed global edit as successful only after reload verification. Report success only for the verified result; an unchanged save performs no write or reload claim.
 
 ## Native helper
 
@@ -288,8 +292,9 @@ Automated tests should cover the failures that can corrupt configuration or lose
 
 - ID validation, duplicates, rename references, and built-in collisions.
 - Source discovery and multi-source read-only decisions.
-- JSONC edits preserving comments and unrelated settings.
+- JSONC edits preserving comments and unrelated settings, including system prompt key presence and the inherited prompt hint.
 - Semantic diff checks that reject unintended changes.
+- Unchanged saves that perform no write, backup, watcher subscription, or reload verification.
 - Lock acquisition, stale lock recovery, hash conflict, and backup retention.
 - Exclusive creation of a missing configuration, conflict when the target appears before publish, protected DACL and hash verification, and failure cleanup limited to owned output.
 - Native helper creation and replacement on Windows x64, including sharing violations and ACL equality.
@@ -305,6 +310,7 @@ The implementation is ready when all of these hold:
 - A new global subagent profile can be created, saved, reloaded, and used by the parent agent.
 - A built-in visible agent can be overridden and reset without losing unrelated settings.
 - A profile can inherit the parent model or pin an available model.
+- A profile without an owned system prompt keeps inheriting its bundled or lower-source prompt when saved, an explicit empty prompt stays explicit, and unchanged saves are inert.
 - Permission rules can be added, edited, reordered, removed, and previewed.
 - A multi-source, Markdown-only, V1, or unsupported-platform agent cannot be written; a multi-source agent lists every source path in precedence order and marks the highest-precedence source.
 - Creating or renaming to a visible built-in ID requires confirmation, renaming warns that external references are not scanned, and cancelling confirmation returns to editing with the draft intact.

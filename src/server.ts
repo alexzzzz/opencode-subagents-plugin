@@ -12,7 +12,7 @@ import {
   resolveGlobalConfigDir,
 } from "./paths.ts"
 import { persistProfile, persistRemove } from "./persist.ts"
-import { verifyReload, verifyRemoval, watchReload, type ReloadContext } from "./reload.ts"
+import { verifyReload, verifyRemoval, watchReload, type ReloadContext, type ReloadWatch } from "./reload.ts"
 import {
   SubagentManagerRpc,
   type AgentState,
@@ -143,60 +143,70 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
   })
   if (prepared.status !== "ready") return prepared.result
 
-  const watch = watchReload(ctx as unknown as ReloadContext)
-  const persisted = await persistProfile(
-    {
-      targetPath: prepared.targetPath,
-      baseHash: prepared.baseHash,
-      profile,
-      originalId: prepared.persistOriginalId,
-      createMode: prepared.createMode,
-      updateReferences:
-        prepared.persistOriginalId !== null && prepared.persistOriginalId.toLowerCase() !== input.id.toLowerCase(),
-    },
-    { native: state.helper },
-  )
+  const reloadContext = ctx as unknown as ReloadContext
+  const watchHolder: { current: ReloadWatch | null } = { current: null }
+  try {
+    const persisted = await persistProfile(
+      {
+        targetPath: prepared.targetPath,
+        baseHash: prepared.baseHash,
+        profile,
+        originalId: prepared.persistOriginalId,
+        createMode: prepared.createMode,
+        updateReferences:
+          prepared.persistOriginalId !== null && prepared.persistOriginalId.toLowerCase() !== input.id.toLowerCase(),
+      },
+      {
+        native: state.helper,
+        onBeforeWrite: () => {
+          watchHolder.current = watchReload(reloadContext)
+        },
+      },
+    )
 
-  if (persisted.status !== "committed") return mapPersistFailure(persisted)
-  if (!persisted.changed) {
+    if (persisted.status !== "committed") return mapPersistFailure(persisted)
+    if (!persisted.changed) {
+      return {
+        status: "saved",
+        path: persisted.path,
+        hash: persisted.hash,
+        backupPath: null,
+        created: false,
+        masked: false,
+        effective: prepared.agent?.effective ?? null,
+        warning: null,
+      }
+    }
+
+    const verified = await verifyReload({
+      context: reloadContext,
+      expected: profile,
+      watch: watchHolder.current ?? undefined,
+    })
+    if (!verified.verified) {
+      return {
+        status: "reload-unconfirmed",
+        path: persisted.path,
+        hash: persisted.hash,
+        backupPath: persisted.backupPath,
+        message: verified.reason ?? "The host did not confirm the configuration reload.",
+      }
+    }
+
     return {
       status: "saved",
       path: persisted.path,
       hash: persisted.hash,
-      backupPath: null,
-      created: false,
-      masked: false,
-      effective: prepared.agent?.effective ?? null,
-      warning: null,
-    }
-  }
-
-  const verified = await verifyReload({
-    context: ctx as unknown as ReloadContext,
-    expected: profile,
-    watch,
-  })
-  if (!verified.verified) {
-    return {
-      status: "reload-unconfirmed",
-      path: persisted.path,
-      hash: persisted.hash,
       backupPath: persisted.backupPath,
-      message: verified.reason ?? "The host did not confirm the configuration reload.",
+      created: persisted.created,
+      masked: verified.masked,
+      effective: verified.effective,
+      warning: verified.masked
+        ? "Saved globally, but a higher-precedence project, system, or managed source supplies a different effective value."
+        : null,
     }
-  }
-
-  return {
-    status: "saved",
-    path: persisted.path,
-    hash: persisted.hash,
-    backupPath: persisted.backupPath,
-    created: persisted.created,
-    masked: verified.masked,
-    effective: verified.effective,
-    warning: verified.masked
-      ? "Saved globally, but a higher-precedence project, system, or managed source supplies a different effective value."
-      : null,
+  } finally {
+    watchHolder.current?.dispose()
   }
 }
 

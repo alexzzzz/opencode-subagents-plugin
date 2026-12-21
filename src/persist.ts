@@ -30,6 +30,8 @@ export type PersistOptions = {
   lockTimeoutMs?: number
   staleLockMs?: number
   keepBackups?: number
+  /** Called once only when a committed change is about to be written. */
+  onBeforeWrite?: () => void
 }
 
 export type PersistResult =
@@ -110,6 +112,27 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
   const now = options.now ?? (() => new Date())
   const random = options.random ?? (() => crypto.randomUUID().replaceAll("-", "").slice(0, 16))
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+
+  const preflight = await readCurrent(input.targetPath)
+  const preflightConflict = checkBaseHash(input, preflight)
+  if (preflightConflict) return preflightConflict
+  let preflightEdited: string
+  try {
+    preflightEdited = input.edit(preflight.text)
+  } catch (error) {
+    return failed(input.targetPath, "edit", errorMessage(error), null, null, false)
+  }
+  if (preflightEdited === preflight.text) {
+    return {
+      status: "committed",
+      path: input.targetPath,
+      hash: preflight.hash!,
+      backupPath: null,
+      created: false,
+      changed: false,
+    }
+  }
+
   const lockPath = lockPathFor(input.targetPath)
   let lock: Awaited<ReturnType<typeof acquireLock>>
   try {
@@ -156,17 +179,18 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
       }
     }
 
+    if (options.native === null) {
+      return {
+        status: "read-only",
+        path: input.targetPath,
+        reason: "The native ReplaceFileW helper is unavailable.",
+      }
+    }
+    options.onBeforeWrite?.()
     const bytes = Buffer.from(editedText, "utf8")
     const newHash = sha256Bytes(bytes)
 
     if (current.exists) {
-      if (options.native === null) {
-        return {
-          status: "read-only",
-          path: input.targetPath,
-          reason: "The native ReplaceFileW helper is unavailable.",
-        }
-      }
       temporaryPath = temporaryPathFor(input.targetPath, random())
       const written = options.native.writeTemporary(temporaryPath, bytes)
       if (!written.ok) {
@@ -235,13 +259,6 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
       }
     }
 
-    if (options.native === null) {
-      return {
-        status: "read-only",
-        path: input.targetPath,
-        reason: "The native ReplaceFileW helper is unavailable.",
-      }
-    }
     // Publish the missing target directly with the native helper's exclusive,
     // protected creation (CREATE_NEW plus a protected DACL). The helper removes
     // only the output it created when its write or flush fails.

@@ -86,6 +86,96 @@ describe("targeted JSONC edits", () => {
     expect(parsed.agents.reviewer.description).toBe("Old description")
   })
 
+  test("leaves the system key absent when adding a rule to an entry that has none", () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Reviews",
+      "mode": "subagent",
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({
+        description: "Reviews",
+        system: "",
+        permissions: [{ action: "read", resource: "*", effect: "deny" }],
+      }),
+      originalId: "reviewer",
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(Object.hasOwn(parsed.agents.reviewer, "system")).toBe(false)
+    expect(parsed.agents.reviewer.permissions).toEqual([{ action: "read", resource: "*", effect: "deny" }])
+  })
+
+  test("writes the system key when a prompt is added to an entry without one", () => {
+    const text = `{"agents":{"reviewer":{"description":"Reviews","mode":"subagent"}}}`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({ description: "Reviews", system: "Added prompt", permissions: [] }),
+      originalId: "reviewer",
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer.system).toBe("Added prompt")
+  })
+
+  test("keeps an explicit empty system value explicit on save", () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Reviews",
+      "mode": "subagent",
+      "system": "",
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({ description: "Reviews again", system: "", permissions: [] }),
+      originalId: "reviewer",
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(Object.hasOwn(parsed.agents.reviewer, "system")).toBe(true)
+    expect(parsed.agents.reviewer.system).toBe("")
+  })
+
+  test("omits the system key for a new entry with an empty prompt", () => {
+    const result = applyAgentEdit({
+      text: base,
+      profile: profile({ id: "writer", description: "Writes docs", system: "", permissions: [] }),
+      originalId: null,
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(Object.hasOwn(parsed.agents.writer, "system")).toBe(false)
+  })
+
+  test("keeps an absent system key absent when renaming with an empty prompt", () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({ id: "critic", description: "New description", system: "", permissions: [] }),
+      originalId: "reviewer",
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(Object.hasOwn(parsed.agents.critic, "system")).toBe(false)
+  })
+
   test("creates a new agent in an empty document", () => {
     const result = applyAgentEdit({
       text: "",

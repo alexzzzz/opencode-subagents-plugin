@@ -136,6 +136,49 @@ describe("save transaction", () => {
     expect(native.attempts).toBe(1)
   })
 
+  test("reports an identical save as unchanged without taking the lock or writing", async () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "system": "Old prompt"
+    }
+  }
+}
+`
+    const { target } = await fixture(text)
+    const held = await acquireLock(lockPathFor(target), { pid: process.pid, host: "test", token: "held" })
+    const native = fakeNative()
+    try {
+      const result = await persistProfile(
+        {
+          targetPath: target,
+          baseHash: sha256Text(text),
+          profile: {
+            id: "reviewer",
+            description: "Old description",
+            model: null,
+            system: "Old prompt",
+            permissions: [],
+          },
+          originalId: "reviewer",
+          createMode: "subagent",
+        },
+        options(native, { lockTimeoutMs: 30 }),
+      )
+      expect(result.status).toBe("committed")
+      if (result.status !== "committed") return
+      expect(result.changed).toBe(false)
+      expect(result.hash).toBe(sha256Text(text))
+      expect(result.backupPath).toBeNull()
+      expect(native.attempts).toBe(0)
+      expect(await readFile(target, "utf8")).toBe(text)
+    } finally {
+      await held.release()
+    }
+  })
+
   test("aborts before writing when the base hash does not match", async () => {
     const { target } = await fixture()
     const native = fakeNative()

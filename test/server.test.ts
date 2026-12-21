@@ -100,6 +100,25 @@ describe("server save orchestration", () => {
     })
   })
 
+  test("omits the system key when creating a new entry with an empty prompt", async () => {
+    const f = await fixture()
+    const result = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes documentation",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: null,
+    })
+
+    expect(result.status).toBe("saved")
+    const config = readConfigObject(f.jsoncPath) as { agents: Record<string, Record<string, unknown>> }
+    expect(Object.hasOwn(config.agents.writer!, "system")).toBe(false)
+    expect(config.agents.writer).toEqual({ description: "Writes documentation", mode: "subagent" })
+  })
+
   test("accepts an available model with a valid variant", async () => {
     const f = await fixture({
       files: {
@@ -322,9 +341,11 @@ describe("server validation and conflicts", () => {
   }
 }
 `
+    const native = createFakeNativeHelper()
     const f = await fixture({
       files: { "opencode.jsonc": text },
       agents: [{ id: "reviewer", description: "Reviews", system: "Review carefully", mode: "subagent" }],
+      nativeHelper: native,
     })
     const result = await f.handlers.save({
       id: "reviewer",
@@ -345,6 +366,110 @@ describe("server validation and conflicts", () => {
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
     expect(await listBackups(f.jsoncPath)).toEqual([])
     expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.eventSubscriptions).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+    expect(native.attempts).toBe(0)
+    expect(native.writeAttempts).toBe(0)
+  })
+})
+
+describe("server system prompt ownership", () => {
+  test("adds a rule to an entry without a system key and leaves the key absent", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } }, null, 2) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [{ id: "reviewer", description: "Reviews", mode: "subagent", system: "Inherited prompt" }],
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [{ action: "read", resource: "*", effect: "deny" }],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.effective?.system).toBe("Inherited prompt")
+    const config = readConfigObject(f.jsoncPath) as { agents: Record<string, Record<string, unknown>> }
+    expect(Object.hasOwn(config.agents.reviewer!, "system")).toBe(false)
+    expect(config.agents.reviewer?.permissions).toEqual([{ action: "read", resource: "*", effect: "deny" }])
+  })
+
+  test("keeps an explicit empty system value explicit on save", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent", system: "" } } }, null, 2) + "\n"
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews changes",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.effective?.system).toBe("")
+    const config = readConfigObject(f.jsoncPath) as { agents: Record<string, Record<string, unknown>> }
+    expect(Object.hasOwn(config.agents.reviewer!, "system")).toBe(true)
+    expect(config.agents.reviewer?.system).toBe("")
+  })
+
+  test("snapshot exposes the inherited prompt hint without making it owned", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } }, null, 2) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [{ id: "reviewer", description: "Reviews", mode: "subagent", system: "Inherited prompt" }],
+    })
+    const snapshot = await f.handlers.snapshot({})
+    const reviewer = snapshot.agents.find((agent) => agent.id === "reviewer")
+    expect(reviewer?.system).toBe("")
+    expect(reviewer?.inheritedSystem).toBe("Inherited prompt")
+    expect(reviewer?.effective?.system).toBe("Inherited prompt")
+  })
+
+  test("treats an unchanged save without a system key as inert", async () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Reviews",
+      "mode": "subagent"
+    }
+  }
+}
+`
+    const native = createFakeNativeHelper()
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [{ id: "reviewer", description: "Reviews", mode: "subagent", system: "Inherited prompt" }],
+      nativeHelper: native,
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.backupPath).toBeNull()
+    expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+    expect(await listBackups(f.jsoncPath)).toEqual([])
+    expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.eventSubscriptions).toBe(0)
+    expect(native.attempts).toBe(0)
+    expect(native.writeAttempts).toBe(0)
   })
 })
 

@@ -8,6 +8,7 @@ function agent(overrides: Partial<AgentState> = {}): AgentState {
     description: "Reviews changes",
     model: "provider/model",
     system: "Review carefully",
+    inheritedSystem: null,
     permissions: [],
     kind: "custom",
     builtIn: false,
