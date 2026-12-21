@@ -18,7 +18,8 @@ export type PersistInput = {
   baseHash: string | null
   profile: AgentProfile
   originalId: string | null
-  createMode: "subagent" | "primary"
+  /** @deprecated Ignored; the mode is always derived from the target profile ID. */
+  createMode?: "subagent" | "primary"
   updateReferences?: boolean
 }
 
@@ -83,7 +84,6 @@ export async function persistProfile(input: PersistInput, options: PersistOption
           text,
           profile: input.profile,
           originalId: input.originalId,
-          createMode: input.createMode,
           updateReferences: input.updateReferences,
         }).text,
     },

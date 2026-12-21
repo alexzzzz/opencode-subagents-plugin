@@ -100,6 +100,136 @@ describe("server save orchestration", () => {
     })
   })
 
+  test("creates built-in overrides with each built-in's bundled mode", async () => {
+    const cases = [
+      { id: "build", expected: "primary" },
+      { id: "plan", expected: "primary" },
+      { id: "general", expected: "subagent" },
+      { id: "explore", expected: "subagent" },
+    ] as const
+    for (const { id, expected } of cases) {
+      const f = await fixture()
+      const result = await f.handlers.save({
+        id,
+        originalId: null,
+        description: `Overrides ${id}`,
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.defaultPath,
+        baseHash: null,
+      })
+
+      expect(result.status).toBe("saved")
+      if (result.status !== "saved") continue
+      expect(result.effective?.mode).toBe(expected)
+      const config = readConfigObject(f.jsoncPath) as { agents: Record<string, Record<string, unknown>> }
+      expect(config.agents[id]?.mode).toBe(expected)
+    }
+  })
+
+  test("renames a built-in override to a custom ID with subagent mode and keeps advanced fields", async () => {
+    const text = `{
+  "agents": {
+    "build": {
+      "description": "Old build override",
+      "mode": "primary",
+      "steps": 6,
+    },
+  },
+}
+`
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "build",
+      description: "Custom reviewer",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    const config = readConfigObject(f.jsoncPath) as {
+      agents: Record<string, { mode?: string; steps?: number }>
+    }
+    expect(config.agents.build).toBeUndefined()
+    expect(config.agents.reviewer?.mode).toBe("subagent")
+    expect(config.agents.reviewer?.steps).toBe(6)
+  })
+
+  test("renames into visible built-in IDs with their bundled mode", async () => {
+    const cases = [
+      { from: "general", fromMode: "subagent", to: "plan", expected: "primary" },
+      { from: "reviewer", fromMode: "subagent", to: "build", expected: "primary" },
+      { from: "build", fromMode: "primary", to: "general", expected: "subagent" },
+    ] as const
+    for (const { from, fromMode, to, expected } of cases) {
+      const text = JSON.stringify(
+        { agents: { [from]: { description: `Old ${from}`, mode: fromMode, steps: 5 } } },
+        null,
+        2,
+      ) + "\n"
+      const f = await fixture({ files: { "opencode.jsonc": text } })
+      const result = await f.handlers.save({
+        id: to,
+        originalId: from,
+        description: `Overrides ${to}`,
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.jsoncPath,
+        baseHash: sha256Text(text),
+      })
+
+      expect(result.status).toBe("saved")
+      if (result.status !== "saved") continue
+      const config = readConfigObject(f.jsoncPath) as {
+        agents: Record<string, { mode?: string; steps?: number }>
+      }
+      expect(config.agents[from]).toBeUndefined()
+      expect(config.agents[to]?.mode).toBe(expected)
+      expect(config.agents[to]?.steps).toBe(5)
+    }
+  })
+
+  test("preserves stored mode and advanced fields on an in-place edit", async () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "all",
+      "steps": 5,
+      "color": "blue",
+    },
+  },
+}
+`
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Updated description",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    const config = readConfigObject(f.jsoncPath) as {
+      agents: Record<string, { mode?: string; steps?: number; color?: string }>
+    }
+    expect(config.agents.reviewer?.mode).toBe("all")
+    expect(config.agents.reviewer?.steps).toBe(5)
+    expect(config.agents.reviewer?.color).toBe("blue")
+  })
+
   test("omits the system key when creating a new entry with an empty prompt", async () => {
     const f = await fixture()
     const result = await f.handlers.save({

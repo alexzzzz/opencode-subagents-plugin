@@ -34,7 +34,7 @@ The MVP excludes:
 
 **Agent ID**: The technical identifier stored as the JSONC key or Markdown path. OpenCode V2 has no separate display name.
 
-**Subagent profile**: A global agent definition with a fixed `subagent` mode, description, optional system prompt, model selection, and ordered permission rules.
+**Subagent profile**: A global agent definition managed by the plugin, with a mode derived from its target ID, description, optional system prompt, model selection, and ordered permission rules.
 
 **Built-in override**: A configuration entry with the same ID as a bundled agent. Removing the entry restores the bundled definition.
 
@@ -71,7 +71,7 @@ type AgentProfile = {
 }
 ```
 
-A new profile always uses `mode: "subagent"`. The manager does not edit `mode`, `steps`, `hidden`, `color`, `request`, or other advanced fields.
+Entry mode is derived from the target ID on create and rename: `build` and `plan` overrides use `mode: "primary"`; `general`, `explore`, and custom IDs use `mode: "subagent"`. Renaming a built-in override to a custom ID writes `subagent` mode, and renaming any profile to a visible built-in ID writes that built-in's bundled mode. In-place edits of the same ID preserve the stored mode and advanced fields. The manager does not edit `steps`, `hidden`, `color`, `request`, or other advanced fields.
 
 `model: null` means inherit the parent session model. An explicit model is stored as `provider/model` with an optional `#variant`.
 
@@ -292,7 +292,7 @@ Automated tests should cover the failures that can corrupt configuration or lose
 
 - ID validation, duplicates, rename references, and built-in collisions.
 - Source discovery and multi-source read-only decisions.
-- JSONC edits preserving comments and unrelated settings, including system prompt key presence and the inherited prompt hint.
+- JSONC edits preserving comments and unrelated settings, including system prompt key presence, mode derivation on create and rename, advanced-field preservation on in-place edits, and the inherited prompt hint.
 - Semantic diff checks that reject unintended changes.
 - Unchanged saves that perform no write, backup, watcher subscription, or reload verification.
 - Lock acquisition, stale lock recovery, hash conflict, and backup retention.
@@ -310,6 +310,7 @@ The implementation is ready when all of these hold:
 - A new global subagent profile can be created, saved, reloaded, and used by the parent agent.
 - A built-in visible agent can be overridden and reset without losing unrelated settings.
 - A profile can inherit the parent model or pin an available model.
+- Creating or renaming a profile derives its mode from the target ID, while in-place edits keep the stored mode and advanced fields.
 - A profile without an owned system prompt keeps inheriting its bundled or lower-source prompt when saved, an explicit empty prompt stays explicit, and unchanged saves are inert.
 - Permission rules can be added, edited, reordered, removed, and previewed.
 - A multi-source, Markdown-only, V1, or unsupported-platform agent cannot be written; a multi-source agent lists every source path in precedence order and marks the highest-precedence source.
