@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { writeFileSync } from "node:fs"
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { acquireLock, LockTimeoutError, readLock } from "../src/lock.ts"
+import { acquireLock, LockTimeoutError, readLock, type LockHandle } from "../src/lock.ts"
 
 const dirs: string[] = []
 
@@ -84,5 +85,120 @@ describe("configuration lock", () => {
     expect(record?.token).toBe("second")
     await second.release()
     expect((await readFile(lockPath, "utf8").catch(() => null))).toBeNull()
+  })
+
+  test("stale reclamation restores a fresh lock created after inspection", async () => {
+    const lockPath = await fixture()
+    let clock = 1_000_000
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: 111, host: "test", token: "stale", createdAt: clock }),
+      "utf8",
+    )
+    let injected = false
+    const contender = acquireLock(lockPath, {
+      pid: 222,
+      host: "test",
+      token: "contender",
+      staleMs: 1_000,
+      timeoutMs: 50,
+      pollMs: 10,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+      isProcessAlive: () => {
+        if (!injected) {
+          injected = true
+          writeFileSync(
+            lockPath,
+            JSON.stringify({ pid: 333, host: "remote", token: "successor", createdAt: clock }),
+            "utf8",
+          )
+        }
+        return false
+      },
+    })
+    await expect(contender).rejects.toBeInstanceOf(LockTimeoutError)
+    expect(injected).toBe(true)
+    expect((await readLock(lockPath))?.token).toBe("successor")
+  })
+
+  test("release never deletes a successor lock installed while releasing", async () => {
+    const lockPath = await fixture()
+    const first = await acquireLock(lockPath, { pid: 111, host: "test", token: "first" })
+    const originalParse = JSON.parse
+    let swapped = false
+    // Install a successor lock after release reads its own record, simulating a concurrent reclaim.
+    JSON.parse = ((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+      const parsed = originalParse(text, reviver)
+      if (!swapped && (parsed as { token?: string } | null)?.token === "first") {
+        swapped = true
+        writeFileSync(
+          lockPath,
+          JSON.stringify({ pid: 222, host: "test", token: "second", createdAt: Date.now() }),
+          "utf8",
+        )
+      }
+      return parsed
+    }) as typeof JSON.parse
+    try {
+      await first.release()
+    } finally {
+      JSON.parse = originalParse
+    }
+    expect(swapped).toBe(true)
+    expect((await readLock(lockPath))?.token).toBe("second")
+  })
+
+  test("release restores a successor lock that reclaimed the path", async () => {
+    const lockPath = await fixture()
+    const dir = path.dirname(lockPath)
+    const first = await acquireLock(lockPath, { pid: 111, host: "test", token: "first" })
+    await rm(lockPath)
+    const second = await acquireLock(lockPath, { pid: 222, host: "test", token: "second" })
+    await first.release()
+    expect((await readLock(lockPath))?.token).toBe("second")
+    expect(await readdir(dir)).toEqual([path.basename(lockPath)])
+    await second.release()
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  test("two concurrent waiters on one stale lock keep only the winner's lock", async () => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const lockPath = await fixture()
+      await writeFile(
+        lockPath,
+        JSON.stringify({ pid: 111, host: "test", token: "stale", createdAt: Date.now() }),
+        "utf8",
+      )
+      const outcomes = await Promise.allSettled([
+        acquireLock(lockPath, {
+          pid: 222,
+          host: "test",
+          token: "waiter-a",
+          timeoutMs: 50,
+          pollMs: 5,
+          isProcessAlive: (pid) => pid !== 111,
+        }),
+        acquireLock(lockPath, {
+          pid: 333,
+          host: "test",
+          token: "waiter-b",
+          timeoutMs: 50,
+          pollMs: 5,
+          isProcessAlive: (pid) => pid !== 111,
+        }),
+      ])
+      const fulfilled = outcomes.filter((outcome): outcome is PromiseFulfilledResult<LockHandle> => outcome.status === "fulfilled")
+      const rejected = outcomes.filter((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected")
+      expect(fulfilled).toHaveLength(1)
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0]!.reason).toBeInstanceOf(LockTimeoutError)
+      const winnerToken = outcomes[0]?.status === "fulfilled" ? "waiter-a" : "waiter-b"
+      expect((await readLock(lockPath))?.token).toBe(winnerToken)
+      await fulfilled[0]!.value.release()
+      expect(await readLock(lockPath)).toBeNull()
+    }
   })
 })
