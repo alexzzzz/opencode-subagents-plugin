@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
+import { formatModelRef, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
 import { sha256File } from "./hash.ts"
 import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native.ts"
 import {
@@ -34,9 +34,8 @@ import {
   type DiscoveredSources,
   type EffectiveAgentInput,
   type JSONDocumentSource,
-  type MarkdownSource,
 } from "./sources.ts"
-import type { AgentProfile, EffectiveAgent, OwnedAgentEntry, PermissionRule } from "./types.ts"
+import type { AgentProfile, OwnedAgentEntry, PermissionRule } from "./types.ts"
 
 type ServerContext = Parameters<NonNullable<Parameters<typeof Plugin.define>[0]["setup"]>>[0]
 
@@ -106,9 +105,7 @@ async function buildSnapshotWithSourcesFor(
   const effective: EffectiveAgentInput[] = agents.map((agent) => ({
     id: agent.id,
     description: agent.description ?? null,
-    model: agent.model
-      ? `${agent.model.providerID}/${agent.model.id}${agent.model.variant ? `#${agent.model.variant}` : ""}`
-      : null,
+    model: agent.model ? formatModelRef({ providerID: agent.model.providerID, modelID: agent.model.id, variant: agent.model.variant }) : null,
     system: agent.system ?? null,
     mode: agent.mode,
     hidden: agent.hidden,
@@ -608,15 +605,16 @@ async function validateModel(ctx: ServerContext, model: string | null): Promise<
   const parsed = parseModelRef(model)
   if (!parsed.ok) return parsed.message
   const models = (await ctx.model.list()).data as unknown as ModelCatalogEntry[]
+  const baseModel = formatModelRef({ providerID: parsed.providerID, modelID: parsed.modelID })
   const found = models.find(
     (candidate) => candidate.providerID === parsed.providerID && (candidate.id === parsed.modelID || (candidate as { modelID?: string }).modelID === parsed.modelID),
   )
-  if (!found) return `Model "${parsed.providerID}/${parsed.modelID}" is not available.`
-  if (found.enabled === false || found.status === "deprecated") return `Model "${parsed.providerID}/${parsed.modelID}" is not available.`
+  if (!found) return `Model "${baseModel}" is not available.`
+  if (found.enabled === false || found.status === "deprecated") return `Model "${baseModel}" is not available.`
   if (parsed.variant !== undefined) {
     const variants = found.variants ?? []
     if (!variants.some((variant) => variant.id === parsed.variant)) {
-      return `Model variant "${parsed.variant}" is not available for "${parsed.providerID}/${parsed.modelID}".`
+      return `Model variant "${parsed.variant}" is not available for "${baseModel}".`
     }
   }
   return null
@@ -653,5 +651,3 @@ async function hashIfExists(targetPath: string): Promise<string | null> {
     return null
   }
 }
-
-export type { EffectiveAgent, JSONDocumentSource, MarkdownSource }

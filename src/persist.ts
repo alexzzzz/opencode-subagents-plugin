@@ -1,5 +1,4 @@
-import { readFile, stat, unlink } from "node:fs/promises"
-import path from "node:path"
+import { readFile, unlink } from "node:fs/promises"
 import { backupPathFor, cleanupStaleTemps, pruneBackups, temporaryPathFor } from "./backups.ts"
 import { sha256Bytes } from "./hash.ts"
 import { applyAgentEdit, applyAgentRemove } from "./jsonc.ts"
@@ -11,6 +10,7 @@ import {
   WIN32_ERROR,
   type NativeHelper,
 } from "./native.ts"
+import { exists } from "./paths.ts"
 import type { AgentProfile } from "./types.ts"
 
 export type PersistInput = {
@@ -18,8 +18,6 @@ export type PersistInput = {
   baseHash: string | null
   profile: AgentProfile
   originalId: string | null
-  /** @deprecated Ignored; the mode is always derived from the target profile ID. */
-  createMode?: "subagent" | "primary"
   updateReferences?: boolean
 }
 
@@ -310,7 +308,7 @@ async function readAfterFailedCreate(targetPath: string): Promise<{ exists: bool
     const current = await readCurrent(targetPath)
     return { exists: current.exists, hash: current.hash }
   } catch {
-    return { exists: await targetExists(targetPath), hash: null }
+    return { exists: await exists(targetPath), hash: null }
   }
 }
 
@@ -478,17 +476,4 @@ async function removeIfExists(pathname: string): Promise<void> {
       // The caller reports the primary failure; cleanup is best effort.
     }
   }
-}
-
-export async function targetExists(targetPath: string): Promise<boolean> {
-  try {
-    await stat(targetPath)
-    return true
-  } catch {
-    return false
-  }
-}
-
-export function targetDirectory(targetPath: string): string {
-  return path.dirname(targetPath)
 }

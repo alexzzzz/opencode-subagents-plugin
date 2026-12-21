@@ -122,7 +122,7 @@ describe("save transaction", () => {
     const { target } = await fixture()
     const native = fakeNative()
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(native),
     )
     expect(result.status).toBe("committed")
@@ -163,7 +163,6 @@ describe("save transaction", () => {
             permissions: [],
           },
           originalId: "reviewer",
-          createMode: "subagent",
         },
         options(native, { lockTimeoutMs: 30 }),
       )
@@ -183,7 +182,7 @@ describe("save transaction", () => {
     const { target } = await fixture()
     const native = fakeNative()
     const result = await persistProfile(
-      { targetPath: target, baseHash: "wrong", profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: "wrong", profile: nextProfile, originalId: "reviewer" },
       options(native),
     )
     expect(result.status).toBe("conflict")
@@ -198,7 +197,7 @@ describe("save transaction", () => {
       onReplace: () => writeFileSync(target, "external"),
     })
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(native),
     )
     expect(result.status).toBe("conflict")
@@ -209,7 +208,7 @@ describe("save transaction", () => {
     const { target } = await fixture()
     const native = fakeNative({ script: [32, 33] })
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(native),
     )
     expect(result.status).toBe("committed")
@@ -221,7 +220,7 @@ describe("save transaction", () => {
     const { target } = await fixture()
     const native = fakeNative({ script: [32, 32, 32, 32, 32] })
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(native),
     )
     expect(result.status).toBe("failed")
@@ -237,7 +236,7 @@ describe("save transaction", () => {
       const { target } = await fixture()
       const native = fakeNative({ script: [code] })
       const result = await persistProfile(
-        { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+        { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
         options(native),
       )
       expect(result.status).toBe("failed")
@@ -250,7 +249,7 @@ describe("save transaction", () => {
     const { target } = await fixture()
     const native = fakeNative({ script: [1177] })
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(native),
     )
     expect(result.status).toBe("failed")
@@ -265,7 +264,7 @@ describe("save transaction", () => {
     const { target } = await fixture()
     const native = fakeNative({ daclMatches: false })
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(native),
     )
     expect(result.status).toBe("failed")
@@ -280,7 +279,7 @@ describe("save transaction", () => {
     const { target } = await fixture()
     const native = fakeNative({ backupContent: "wrong" })
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(native),
     )
     expect(result.status).toBe("failed")
@@ -293,7 +292,7 @@ describe("save transaction", () => {
     const { target } = await fixture()
     const native = fakeNative({ writeError: 5 })
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(native),
     )
     expect(result.status).toBe("failed")
@@ -308,7 +307,7 @@ describe("save transaction", () => {
     const target = path.join(dir, "opencode.jsonc")
     const native = fakeNative()
     const result = await persistProfile(
-      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null, createMode: "subagent" },
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null },
       options(native),
     )
     expect(result.status).toBe("committed")
@@ -336,7 +335,7 @@ describe("save transaction", () => {
       },
     })
     const result = await persistProfile(
-      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null, createMode: "subagent" },
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null },
       options(native),
     )
     expect(result).toEqual({
@@ -359,7 +358,7 @@ describe("save transaction", () => {
     await writeFile(unrelated, "keep me", "utf8")
     const native = fakeNative({ writeError: 5 })
     const result = await persistProfile(
-      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null, createMode: "subagent" },
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null },
       options(native),
     )
     expect(result.status).toBe("failed")
@@ -380,7 +379,7 @@ describe("save transaction", () => {
     const target = path.join(dir, "opencode.jsonc")
     const native = fakeNative({ writeContent: "{}" })
     const result = await persistProfile(
-      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null, createMode: "subagent" },
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null },
       options(native),
     )
     expect(result.status).toBe("failed")
@@ -394,7 +393,7 @@ describe("save transaction", () => {
   test("becomes read-only without the native helper", async () => {
     const { target } = await fixture()
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(null),
     )
     expect(result.status).toBe("read-only")
@@ -409,7 +408,6 @@ describe("save transaction", () => {
         baseHash: sha256Text(base),
         profile: nextProfile,
         originalId: "missing-agent",
-        createMode: "subagent",
       },
       options(fakeNative()),
     )
@@ -424,7 +422,7 @@ describe("save transaction", () => {
     const held = await acquireLock(lockPathFor(target), { pid: process.pid, host: "test", token: "held" })
     try {
       const result = await persistProfile(
-        { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+        { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
         options(fakeNative(), { lockTimeoutMs: 30 }),
       )
       expect(result.status).toBe("failed")
@@ -447,7 +445,7 @@ describe("save transaction", () => {
       writeFileSync(path.join(dir, name), "old", "utf8")
     }
     const result = await persistProfile(
-      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer", createMode: "subagent" },
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(fakeNative()),
     )
     expect(result.status).toBe("committed")

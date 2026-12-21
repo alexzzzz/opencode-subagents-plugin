@@ -1,6 +1,6 @@
 import { applyEdits, modify, parse, type FormattingOptions, type ParseError } from "jsonc-parser"
 import type { AgentProfile } from "./types.ts"
-import { builtinMode, findSubagentPermissionReferences, type PermissionReference } from "./identity.ts"
+import { builtinMode, findSubagentPermissionReferences } from "./identity.ts"
 
 export type JsonPath = (string | number)[]
 
@@ -30,22 +30,6 @@ export function parseJsoncStrict(text: string): unknown {
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
-}
-
-export function getAtPath(value: unknown, path: JsonPath): unknown {
-  let current = value
-  for (const key of path) {
-    if (Array.isArray(current)) {
-      if (typeof key !== "number") return undefined
-      current = current[key]
-    } else if (isPlainObject(current)) {
-      if (typeof key !== "string") return undefined
-      current = current[key]
-    } else {
-      return undefined
-    }
-  }
-  return current
 }
 
 export function findAgentKey(document: unknown, id: string): string | null {
@@ -80,8 +64,6 @@ export type ApplyAgentEditInput = {
   profile: AgentProfile
   /** Exact ID of the entry being edited, or null when creating. */
   originalId: string | null
-  /** @deprecated Ignored; the mode is always derived from the target profile ID. */
-  createMode?: "subagent" | "primary"
   /** Update exact action "subagent" references when the ID changes. */
   updateReferences?: boolean
 }
@@ -311,8 +293,4 @@ export function assertOnlyIntendedChanges(
 
 export function formatPath(path: JsonPath): string {
   return path.map((part) => (typeof part === "number" ? `[${part}]` : part)).join(".")
-}
-
-export function collectReferencePaths(references: readonly PermissionReference[]): JsonPath[] {
-  return references.map((reference) => reference.path)
 }

@@ -47,7 +47,6 @@ describe("targeted JSONC edits", () => {
       text: base,
       profile: profile(),
       originalId: "reviewer",
-      createMode: "subagent",
     })
     expect(result.text).toContain("// Keep this comment.")
     expect(result.text).toContain('"$schema"')
@@ -66,7 +65,6 @@ describe("targeted JSONC edits", () => {
       text: base,
       profile: profile({ model: null, permissions: [] }),
       originalId: "reviewer",
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(parsed.agents.reviewer.model).toBeUndefined()
@@ -78,7 +76,6 @@ describe("targeted JSONC edits", () => {
       text: base,
       profile: profile({ id: "writer", description: "Writes docs" }),
       originalId: null,
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(parsed.agents.writer.mode).toBe("subagent")
@@ -131,7 +128,6 @@ describe("targeted JSONC edits", () => {
         permissions: [{ action: "read", resource: "*", effect: "deny" }],
       }),
       originalId: "reviewer",
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(Object.hasOwn(parsed.agents.reviewer, "system")).toBe(false)
@@ -144,7 +140,6 @@ describe("targeted JSONC edits", () => {
       text,
       profile: profile({ description: "Reviews", system: "Added prompt", permissions: [] }),
       originalId: "reviewer",
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(parsed.agents.reviewer.system).toBe("Added prompt")
@@ -165,7 +160,6 @@ describe("targeted JSONC edits", () => {
       text,
       profile: profile({ description: "Reviews again", system: "", permissions: [] }),
       originalId: "reviewer",
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(Object.hasOwn(parsed.agents.reviewer, "system")).toBe(true)
@@ -177,7 +171,6 @@ describe("targeted JSONC edits", () => {
       text: base,
       profile: profile({ id: "writer", description: "Writes docs", system: "", permissions: [] }),
       originalId: null,
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(Object.hasOwn(parsed.agents.writer, "system")).toBe(false)
@@ -197,7 +190,6 @@ describe("targeted JSONC edits", () => {
       text,
       profile: profile({ id: "critic", description: "New description", system: "", permissions: [] }),
       originalId: "reviewer",
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(Object.hasOwn(parsed.agents.critic, "system")).toBe(false)
@@ -208,7 +200,6 @@ describe("targeted JSONC edits", () => {
       text: "",
       profile: profile({ id: "writer", description: "Writes docs" }),
       originalId: null,
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(parsed.agents.writer.description).toBe("Writes docs")
@@ -219,7 +210,6 @@ describe("targeted JSONC edits", () => {
       text: `{\n  "model": "anthropic/claude-sonnet-5-5",\n}\n`,
       profile: profile({ id: "writer", description: "Writes docs" }),
       originalId: null,
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(parsed.model).toBe("anthropic/claude-sonnet-5-5")
@@ -245,7 +235,6 @@ describe("targeted JSONC edits", () => {
       text,
       profile: profile({ id: "critic" }),
       originalId: "reviewer",
-      createMode: "subagent",
     })
     const parsed = parseJsoncStrict(result.text) as any
     expect(parsed.agents.reviewer).toBeUndefined()
@@ -347,7 +336,6 @@ describe("targeted JSONC edits", () => {
       text: crlf,
       profile: profile(),
       originalId: "reviewer",
-      createMode: "subagent",
     })
     expect(result.text).toContain("\r\n")
   })
@@ -358,7 +346,6 @@ describe("targeted JSONC edits", () => {
         text: '{ "agents": { "reviewer": { "description": "x", } ',
         profile: profile(),
         originalId: "reviewer",
-        createMode: "subagent",
       }),
     ).toThrow(/parse error/i)
   })

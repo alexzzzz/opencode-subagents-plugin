@@ -1,6 +1,5 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { z } from "zod"
-import type { AgentProfile, EffectiveAgent, OwnedAgentEntry } from "./types.ts"
 
 export const PermissionRuleSchema = z.object({
   action: z.string(),
@@ -214,7 +213,6 @@ export const SubagentManagerRpc = Rpc.define({
 export type SnapshotOutput = z.infer<typeof SnapshotSchema>
 export type AgentState = z.infer<typeof AgentStateSchema>
 export type SourceRef = z.infer<typeof SourceRefSchema>
-export type SourceFormat = SourceRef["format"]
 export type TargetState = z.infer<typeof TargetStateSchema>
 export type AgentKind = AgentState["kind"]
 export type NativeStatus = SnapshotOutput["native"]
@@ -234,18 +232,3 @@ export type SaveResult =
   | FailedResult
   | ReloadUnconfirmedResult
 export type RecheckOutput = z.infer<typeof SaveResultSchema>
-
-type Equal<Left, Right> =
-  (<Value>() => Value extends Left ? 1 : 2) extends <Value>() => Value extends Right ? 1 : 2
-    ? (<Value>() => Value extends Right ? 1 : 2) extends <Value>() => Value extends Left ? 1 : 2
-      ? true
-      : false
-    : false
-type Assert<Value extends true> = Value
-
-export type RpcContractAssertions = [
-  Assert<Equal<AgentProfile, z.infer<typeof AgentProfileSchema>>>,
-  Assert<Equal<EffectiveAgent, z.infer<typeof EffectiveAgentSchema>>>,
-  Assert<Equal<OwnedAgentEntry, z.infer<typeof OwnedAgentEntrySchema>>>,
-  Assert<Equal<SaveResult, z.infer<typeof SaveResultSchema>>>,
-]

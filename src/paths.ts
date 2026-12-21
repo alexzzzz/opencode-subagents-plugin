@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, open, stat, unlink } from "node:fs/promises"
+import { open, stat, unlink } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -77,17 +77,9 @@ export async function isDirectoryWritable(directory: string, native: NativeHelpe
   }
 }
 
-export async function ensureConfigDir(configDir: string): Promise<void> {
-  await mkdir(configDir, { recursive: true })
-}
-
 export function nativeHelperPaths(packageRoot = PACKAGE_ROOT): { binary: string; hash: string } {
   return {
     binary: path.join(packageRoot, "native", "replace-file.win32-x64.node"),
     hash: path.join(packageRoot, "native", "replace-file.win32-x64.sha256"),
   }
-}
-
-export function isSupportedPlatform(platform = process.platform, arch = process.arch): boolean {
-  return platform === "win32" && arch === "x64"
 }

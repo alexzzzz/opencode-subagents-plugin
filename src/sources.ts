@@ -2,11 +2,10 @@ import { readdir, readFile } from "node:fs/promises"
 import path from "node:path"
 import { sha256Bytes } from "./hash.ts"
 import {
-  builtinMode,
+  formatModelRef,
   isBuiltinAgentID,
   isHiddenBuiltinAgentID,
   VISIBLE_BUILTIN_IDS,
-  type BuiltinAgentID,
 } from "./identity.ts"
 import { isPlainObject, parseJsonc } from "./jsonc.ts"
 import { defaultJSONCPath, exists, jsonDocumentPaths } from "./paths.ts"
@@ -184,8 +183,8 @@ export function normalizePermissionRules(value: unknown): PermissionRule[] {
 function normalizeModelValue(value: unknown): string | null {
   if (typeof value === "string" && value.trim() !== "") return value
   if (isPlainObject(value) && typeof value.providerID === "string" && typeof value.model === "string") {
-    const variant = typeof value.variant === "string" && value.variant !== "" ? `#${value.variant}` : ""
-    return `${value.providerID}/${value.model}${variant}`
+    const variant = typeof value.variant === "string" && value.variant !== "" ? value.variant : undefined
+    return formatModelRef({ providerID: value.providerID, modelID: value.model, variant })
   }
   return null
 }
@@ -203,9 +202,8 @@ export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {
   const effectiveByID = new Map<string, EffectiveAgentInput>()
   for (const agent of input.effective) effectiveByID.set(agent.id.toLowerCase(), agent)
 
-  const documentsByPath = new Map(input.documents.map((document) => [document.path, document]))
   const defaultPath = defaultJSONCPath(input.configDir)
-  const defaultDocument = documentsByPath.get(defaultPath) ?? null
+  const defaultDocument = input.documents.find((document) => document.path === defaultPath) ?? null
 
   const globalReadOnlyReason =
     input.platform !== "win32" || input.arch !== "x64"
@@ -233,7 +231,7 @@ export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {
     if (isHiddenBuiltinAgentID(id)) continue
     const effective = effectiveByID.get(id)
     if (effective?.hidden && !isBuiltinAgentID(id)) continue
-    const state = buildAgentState(id, input, documentsByPath, defaultDocument, defaultPath, effective, baseReadOnlyReason)
+    const state = buildAgentState(id, input, defaultDocument, defaultPath, effective, baseReadOnlyReason)
     if (state !== null) agents.push(state)
   }
 
@@ -263,7 +261,6 @@ export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {
 function buildAgentState(
   id: string,
   input: BuildSnapshotInput,
-  documentsByPath: Map<string, JSONDocumentSource>,
   defaultDocument: JSONDocumentSource | null,
   defaultPath: string,
   effective: EffectiveAgentInput | undefined,
@@ -381,9 +378,3 @@ function buildAgentState(
       : null,
   }
 }
-
-export function builtinKindFor(id: string): "primary" | "subagent" {
-  return builtinMode(id)
-}
-
-export type BuiltinID = BuiltinAgentID

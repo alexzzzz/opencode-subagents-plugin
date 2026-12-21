@@ -1,3 +1,5 @@
+import { formatModelRef } from "../identity.ts"
+
 export type ModelInfoLike = {
   id: string
   modelID?: string
@@ -23,8 +25,10 @@ export function availableModelValues(models: readonly ModelInfoLike[]): Set<stri
   const values = new Set<string>()
   for (const model of models) {
     if (!isModelAvailable(model)) continue
-    values.add(`${model.providerID}/${model.id}`)
-    for (const variant of model.variants ?? []) values.add(`${model.providerID}/${model.id}#${variant.id}`)
+    values.add(formatModelRef({ providerID: model.providerID, modelID: model.id }))
+    for (const variant of model.variants ?? []) {
+      values.add(formatModelRef({ providerID: model.providerID, modelID: model.id, variant: variant.id }))
+    }
   }
   return values
 }
@@ -44,19 +48,19 @@ export function buildModelOptions(models: readonly ModelInfoLike[], search: stri
     return provider !== 0 ? provider : left.name.localeCompare(right.name)
   })) {
     if (!isModelAvailable(model)) continue
-    const baseValue = `${model.providerID}/${model.id}`
+    const baseValue = formatModelRef({ providerID: model.providerID, modelID: model.id })
     options.push({
       value: baseValue,
       title: model.name,
-      description: `${model.providerID}/${model.id}`,
+      description: baseValue,
       searchText: `${model.name} ${model.providerID} ${model.id} ${model.modelID ?? ""}`.toLowerCase(),
     })
     for (const variant of model.variants ?? []) {
-      const value = `${baseValue}#${variant.id}`
+      const value = formatModelRef({ providerID: model.providerID, modelID: model.id, variant: variant.id })
       options.push({
         value,
         title: `${model.name} #${variant.id}`,
-        description: `${model.providerID}/${model.id}#${variant.id}`,
+        description: value,
         searchText: `${model.name} ${model.providerID} ${model.id} ${variant.id} variant`.toLowerCase(),
       })
     }
