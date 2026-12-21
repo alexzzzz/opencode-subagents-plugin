@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { readFileSync } from "node:fs"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { loadNativeHelper } from "../src/native.ts"
@@ -31,6 +33,48 @@ describe("native helper loading", () => {
   test("refuses a missing or unverified addon", async () => {
     const loaded = await loadNativeHelper({ packageRoot: path.join(tmpdir(), "does-not-exist-subagents") })
     expect(loaded.status.available).toBe(false)
+  })
+
+  test("refuses a missing hash file when the addon exists", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "subagents-native-missing-hash-"))
+    dirs.push(dir)
+    await mkdir(path.join(dir, "native"), { recursive: true })
+    await writeFile(path.join(dir, "native", "replace-file.win32-x64.node"), "binary", "utf8")
+    const loaded = await loadNativeHelper({ packageRoot: dir })
+    expect(loaded.status).toEqual({
+      available: false,
+      error: expect.stringContaining("Native helper or hash file is missing:"),
+      sha256: null,
+    })
+    expect(loaded.helper).toBeNull()
+  })
+
+  test("refuses an addon whose SHA-256 does not match", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "subagents-native-hash-"))
+    dirs.push(dir)
+    await mkdir(path.join(dir, "native"), { recursive: true })
+    await writeFile(path.join(dir, "native", "replace-file.win32-x64.node"), "binary", "utf8")
+    await writeFile(path.join(dir, "native", "replace-file.win32-x64.sha256"), "0000  replace-file.win32-x64.node\n", "utf8")
+    const loaded = await loadNativeHelper({ packageRoot: dir })
+    expect(loaded.status.available).toBe(false)
+    expect(loaded.status.error).toBe("Native helper SHA-256 verification failed.")
+    expect(loaded.status.sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(loaded.helper).toBeNull()
+  })
+
+  test("refuses a hash-verified addon that fails to load", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "subagents-native-bad-"))
+    dirs.push(dir)
+    await mkdir(path.join(dir, "native"), { recursive: true })
+    const binary = path.join(dir, "native", "replace-file.win32-x64.node")
+    await writeFile(binary, "not a native addon", "utf8")
+    const hash = createHash("sha256").update(readFileSync(binary)).digest("hex")
+    await writeFile(path.join(dir, "native", "replace-file.win32-x64.sha256"), `${hash}  replace-file.win32-x64.node\n`, "utf8")
+    const loaded = await loadNativeHelper({ packageRoot: dir })
+    expect(loaded.status.available).toBe(false)
+    expect(loaded.status.error).toContain("Native helper failed to load:")
+    expect(loaded.status.sha256).toBe(hash)
+    expect(loaded.helper).toBeNull()
   })
 })
 

@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { builtinMode, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
 import { sha256File } from "./hash.ts"
-import { loadNativeHelper, type NativeHelper } from "./native.ts"
+import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native.ts"
 import {
   defaultJSONCPath,
   exists,
@@ -43,31 +43,39 @@ type ModelCatalogEntry = {
   variants?: readonly { id: string }[]
 }
 
-export default Plugin.define({
-  id: "subagents.manager",
-  async setup(ctx) {
-    const configDir = resolveGlobalConfigDir({
-      configDir: typeof ctx.options.configDir === "string" ? ctx.options.configDir : undefined,
-    })
-    const native = await loadNativeHelper()
-    const state = {
-      configDir,
-      native: native.status,
-      helper: native.helper,
-    }
+export type ServerPluginDependencies = {
+  loadNative?: () => Promise<LoadedNative>
+}
 
-    const registration = await ctx.rpc.register(SubagentManagerRpc, {
-      snapshot: async (): Promise<SnapshotOutput> => buildSnapshotFor(ctx, state),
-      save: async (input: SaveInput): Promise<SaveResult> => saveProfile(ctx, state, input),
-      remove: async (input: RemoveInput): Promise<SaveResult> => removeProfile(ctx, state, input),
-      recheck: async (input: RecheckInput): Promise<RecheckOutput> => recheckReload(ctx, state, input),
-    })
+export function createServerPlugin(dependencies: ServerPluginDependencies = {}) {
+  return Plugin.define({
+    id: "subagents.manager",
+    async setup(ctx) {
+      const configDir = resolveGlobalConfigDir({
+        configDir: typeof ctx.options.configDir === "string" ? ctx.options.configDir : undefined,
+      })
+      const native = await (dependencies.loadNative ?? loadNativeHelper)()
+      const state = {
+        configDir,
+        native: native.status,
+        helper: native.helper,
+      }
 
-    return async () => {
-      await registration.dispose()
-    }
-  },
-})
+      const registration = await ctx.rpc.register(SubagentManagerRpc, {
+        snapshot: async (): Promise<SnapshotOutput> => buildSnapshotFor(ctx, state),
+        save: async (input: SaveInput): Promise<SaveResult> => saveProfile(ctx, state, input),
+        remove: async (input: RemoveInput): Promise<SaveResult> => removeProfile(ctx, state, input),
+        recheck: async (input: RecheckInput): Promise<RecheckOutput> => recheckReload(ctx, state, input),
+      })
+
+      return async () => {
+        await registration.dispose()
+      }
+    },
+  })
+}
+
+export default createServerPlugin()
 
 type ManagerState = {
   configDir: string
