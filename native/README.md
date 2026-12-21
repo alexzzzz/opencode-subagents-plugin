@@ -18,9 +18,10 @@ write, flush, or close fails after creation, only the file created by that call
 is deleted.
 
 The plugin uses `writeTemporary` for existing targets' same-directory temporary
-files and directly on a missing global configuration target to create it
-exclusively with a protected DACL. It never publishes a configuration with a
-plain filesystem rename.
+files, for a unique protected probe file that is immediately removed when
+checking a missing target's directory writability, and directly on a missing
+global configuration target to create it exclusively with a protected DACL. It
+never publishes a configuration with a plain filesystem rename.
 
 The addon is an unsigned private build for `win32-x64`. It is not a general
 filesystem API. If it is missing, fails SHA-256 verification, fails to load, or
