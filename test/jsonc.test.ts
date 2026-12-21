@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { applyAgentEdit, applyAgentRemove, assertOnlyIntendedChanges, diffPaths, parseJsoncStrict } from "../src/jsonc.ts"
+import {
+  applyAgentEdit,
+  applyAgentRemove,
+  assertOnlyIntendedAgentChanges,
+  assertOnlyIntendedChanges,
+  diffPaths,
+  parseJsoncStrict,
+} from "../src/jsonc.ts"
 import type { AgentProfile } from "../src/types.ts"
 
 const base = `{
@@ -79,6 +86,29 @@ describe("targeted JSONC edits", () => {
     expect(parsed.agents.reviewer.description).toBe("Old description")
   })
 
+  test("creates a new agent in an empty document", () => {
+    const result = applyAgentEdit({
+      text: "",
+      profile: profile({ id: "writer", description: "Writes docs" }),
+      originalId: null,
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.writer.description).toBe("Writes docs")
+  })
+
+  test("creates a new agent in a document without an agents map", () => {
+    const result = applyAgentEdit({
+      text: `{\n  "model": "anthropic/claude-sonnet-5-5",\n}\n`,
+      profile: profile({ id: "writer", description: "Writes docs" }),
+      originalId: null,
+      createMode: "subagent",
+    })
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.model).toBe("anthropic/claude-sonnet-5-5")
+    expect(parsed.agents.writer.description).toBe("Writes docs")
+  })
+
   test("renames an entry, preserves advanced fields, and updates exact subagent references", () => {
     const text = `{
   "permissions": [
@@ -147,6 +177,58 @@ describe("semantic diff guard", () => {
   test("rejects an unexpected path", () => {
     expect(() => assertOnlyIntendedChanges([["agents", "reviewer", "description"], ["model"]], [["agents", "reviewer"]], [])).toThrow(
       /Unexpected document changes/,
+    )
+  })
+
+  test("rejects a neighboring agent change during create", () => {
+    const before = {
+      agents: {
+        reviewer: { description: "Keep me" },
+      },
+    }
+    const after = {
+      agents: {
+        reviewer: { description: "Tampered" },
+        writer: { description: "Writes docs" },
+      },
+    }
+    expect(() => assertOnlyIntendedAgentChanges(before, after, { kind: "create", targetKey: "writer" })).toThrow(
+      /agents\.reviewer\.description/,
+    )
+  })
+
+  test("rejects a neighboring agent change during rename", () => {
+    const before = {
+      agents: {
+        reviewer: { description: "Moves" },
+        other: { description: "Keep me" },
+      },
+    }
+    const after = {
+      agents: {
+        critic: { description: "Moves" },
+        other: { description: "Tampered" },
+      },
+    }
+    expect(() =>
+      assertOnlyIntendedAgentChanges(before, after, { kind: "rename", oldKey: "reviewer", newKey: "critic" }),
+    ).toThrow(/agents\.other\.description/)
+  })
+
+  test("rejects a neighboring agent change during remove", () => {
+    const before = {
+      agents: {
+        reviewer: { description: "Removed" },
+        other: { description: "Keep me" },
+      },
+    }
+    const after = {
+      agents: {
+        other: { description: "Tampered" },
+      },
+    }
+    expect(() => assertOnlyIntendedAgentChanges(before, after, { kind: "remove", oldKey: "reviewer" })).toThrow(
+      /agents\.other\.description/,
     )
   })
 })
