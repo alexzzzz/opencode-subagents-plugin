@@ -27,7 +27,6 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "build": "bun run typecheck && bun run scripts/build.ts",
     "build:native": "bun run scripts/build-native.ts",
     "verify": "bun run typecheck && bun test",
     "check": "bun run verify",
@@ -44,8 +43,6 @@
     "solid-js": ">=1.9.17"
   },
   "devDependencies": {
-    "@opencode/client": "2.4.1",
-    "@opencode/theme": "2.4.1",
     "@opentui/core": "0.9.4",
     "@opentui/solid": "0.9.4",
     "@types/node": "24.12.2",
