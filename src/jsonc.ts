@@ -1,6 +1,6 @@
 import { applyEdits, modify, parse, type FormattingOptions, type ParseError } from "jsonc-parser"
 import type { AgentProfile } from "./types.ts"
-import { builtinMode, findSubagentPermissionReferences } from "./identity.ts"
+import { builtinMode, caseOnlyAgentIDMessage, findSubagentPermissionReferences, isCaseOnlyAgentIDChange } from "./identity.ts"
 
 export type JsonPath = (string | number)[]
 
@@ -83,6 +83,9 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
   const referencePaths: JsonPath[] = []
 
   const existing = input.originalId === null ? null : getAgentEntry(before, input.originalId)
+  if (existing !== null && isCaseOnlyAgentIDChange(input.profile.id, existing.key)) {
+    throw new Error(caseOnlyAgentIDMessage(existing.key))
+  }
   const renaming = existing !== null && existing.key.toLowerCase() !== input.profile.id.toLowerCase()
   const creating = existing === null
   const targetMode = builtinMode(input.profile.id)

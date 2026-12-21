@@ -58,10 +58,19 @@ export function isValidNewAgentID(id: string): boolean {
   return id.length <= MAX_AGENT_ID_LENGTH && AGENT_ID_PATTERN.test(id)
 }
 
+export function isCaseOnlyAgentIDChange(id: string, originalId: string | null): boolean {
+  return originalId !== null && id !== originalId && id.toLowerCase() === originalId.toLowerCase()
+}
+
+export function caseOnlyAgentIDMessage(originalId: string): string {
+  return `Agent IDs are case-insensitive. Keep the stored casing "${originalId}" or choose a different Agent ID.`
+}
+
 export const DUPLICATE_AGENT_ID_MESSAGE = "An agent with this ID already exists."
 
 export function isExistingAgentIDEditable(id: string, originalId: string | null): boolean {
-  if (originalId !== null && id.toLowerCase() === originalId.toLowerCase()) return true
+  if (originalId !== null && id === originalId) return true
+  if (isCaseOnlyAgentIDChange(id, originalId)) return false
   return isValidNewAgentID(id)
 }
 
@@ -80,12 +89,14 @@ export function validateProfile(profile: AgentProfile, options: ValidateProfileO
   const issues: ValidationIssue[] = []
   const originalId = options.originalId ?? null
   const id = profile.id
-  const unchangedExisting = originalId !== null && id.toLowerCase() === originalId.toLowerCase()
+  const unchangedExisting = originalId !== null && id === originalId
 
   if (id.trim() === "") {
     issues.push({ field: "id", message: "Agent ID is required." })
   } else if (id !== id.trim()) {
     issues.push({ field: "id", message: "Agent ID must not start or end with whitespace." })
+  } else if (isCaseOnlyAgentIDChange(id, originalId)) {
+    issues.push({ field: "id", message: caseOnlyAgentIDMessage(originalId!) })
   } else if (!isExistingAgentIDEditable(id, originalId)) {
     issues.push({
       field: "id",
