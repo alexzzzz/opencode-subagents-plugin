@@ -60,7 +60,7 @@ export type FakeHost = {
 
 export type FakeNativeOptions = {
   script?: number[]
-  writeError?: number
+  writeError?: number | ((pathname: string) => number | undefined)
   onWrite?: (target: string) => void
   daclMatches?: boolean
   daclError?: number
@@ -85,7 +85,8 @@ export function createFakeNativeHelper(options: FakeNativeOptions = {}): FakeNat
       fake.writeAttempts++
       fake.lastTemporary = pathname
       options.onWrite?.(pathname)
-      if (options.writeError !== undefined) return { ok: false, win32Error: options.writeError }
+      const writeError = typeof options.writeError === "function" ? options.writeError(pathname) : options.writeError
+      if (writeError !== undefined) return { ok: false, win32Error: writeError }
       try {
         writeFileSync(pathname, data, { flag: "wx" })
       } catch (error) {

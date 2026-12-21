@@ -34,7 +34,7 @@ The MVP excludes:
 
 **Agent ID**: The technical identifier stored as the JSONC key or Markdown path. OpenCode V2 has no separate display name.
 
-**Subagent profile**: A global agent definition with a fixed `subagent` mode, description, optional system prompt, model selection, and ordered permission rules.
+**Subagent profile**: A global agent definition managed by the plugin, with a mode derived from its target ID, description, optional system prompt, model selection, and ordered permission rules.
 
 **Built-in override**: A configuration entry with the same ID as a bundled agent. Removing the entry restores the bundled definition.
 
@@ -71,7 +71,7 @@ type AgentProfile = {
 }
 ```
 
-A new profile always uses `mode: "subagent"`. The manager does not edit `mode`, `steps`, `hidden`, `color`, `request`, or other advanced fields.
+Entry mode is derived from the target ID on create and rename: `build` and `plan` overrides use `mode: "primary"`; `general`, `explore`, and custom IDs use `mode: "subagent"`. Renaming a built-in override to a custom ID writes `subagent` mode, and renaming any profile to a visible built-in ID writes that built-in's bundled mode. In-place edits of the same ID preserve the stored mode and advanced fields. The manager does not edit `steps`, `hidden`, `color`, `request`, or other advanced fields.
 
 `model: null` means inherit the parent session model. An explicit model is stored as `provider/model` with an optional `#variant`.
 
@@ -277,6 +277,8 @@ Save is disabled before any transaction when any of these conditions holds:
 - The server configuration is not writable by the server process.
 - The dialog is connected to a server that cannot be written.
 
+Writability is decided by an actual write-access probe before Save starts. An existing target is opened for write access without truncation and closed immediately, proving file ACL write access without changing content. A missing target is checked by creating and then immediately removing a unique protected probe file in the target directory through the native helper, proving directory create permission. Any probe failure produces the existing read-only reason before a transaction or lock begins, and the dialog disables Save with that reason. Probe cleanup removes only the probe file the plugin created.
+
 The UI shows the reason and the target path. It never falls back to a local file, `fs.rename`, PowerShell, or a whole-file write.
 
 ## Validation
@@ -298,7 +300,7 @@ Automated tests should cover the failures that can corrupt configuration or lose
 
 - ID validation, duplicates, rename references, and built-in collisions.
 - Source discovery and multi-source read-only decisions.
-- JSONC edits preserving comments and unrelated settings, including system prompt key presence and the inherited prompt hint.
+- JSONC edits preserving comments and unrelated settings, including system prompt key presence, mode derivation on create and rename, advanced-field preservation on in-place edits, and the inherited prompt hint.
 - Semantic diff checks that reject unintended changes.
 - Unchanged saves that perform no write, backup, watcher subscription, or reload verification.
 - Lock acquisition, stale lock recovery, hash conflict, and backup retention.
@@ -308,6 +310,7 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - Strict save and removal verification against pre-write effective state, empty and null reset fields, stale effective state, and masked success after an observed event plus settle window.
 - Reload watcher disposal on conflict, failure, read-only, unchanged, committed, masked, and unconfirmed exits.
 - Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
+- Writability probes for a writable existing file, a read-only-attribute file, a Windows DACL-denied file, and a missing target with a writable or unwritable directory.
 
 The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, confirm a built-in collision and rename warning, inspect a multi-source agent, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
 
@@ -318,6 +321,7 @@ The implementation is ready when all of these hold:
 - A new global subagent profile can be created, saved, reloaded, and used by the parent agent.
 - A built-in visible agent can be overridden and reset without losing unrelated settings.
 - A profile can inherit the parent model or pin an available model.
+- Creating or renaming a profile derives its mode from the target ID, while in-place edits keep the stored mode and advanced fields.
 - A profile without an owned system prompt keeps inheriting its bundled or lower-source prompt when saved, an explicit empty prompt stays explicit, and unchanged saves are inert.
 - Permission rules can be added, edited, reordered, removed, and previewed.
 - A multi-source, Markdown-only, V1, or unsupported-platform agent cannot be written; a multi-source agent lists every source path in precedence order and marks the highest-precedence source.

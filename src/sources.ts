@@ -9,7 +9,7 @@ import {
   type BuiltinAgentID,
 } from "./identity.ts"
 import { isPlainObject, parseJsonc } from "./jsonc.ts"
-import { defaultJSONCPath, exists, isWritable, jsonDocumentPaths } from "./paths.ts"
+import { defaultJSONCPath, exists, jsonDocumentPaths } from "./paths.ts"
 import type {
   AgentKind,
   AgentState,

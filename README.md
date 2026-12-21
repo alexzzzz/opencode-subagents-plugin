@@ -38,7 +38,7 @@ Save is disabled when any of these holds:
 - The platform is not Windows x64.
 - The native addon is missing, fails its SHA-256 check, or is blocked.
 - The agent is defined by more than one global source, by a Markdown file only, or by a V1-shaped entry.
-- The global configuration is not writable by the server process.
+- The global configuration is not writable by the server process. The check opens an existing target for write without truncating and closes it immediately, or for a missing target creates and immediately removes a unique protected probe file in the target directory through the native helper.
 
 The reason and the target path are shown in the dialog.
 
