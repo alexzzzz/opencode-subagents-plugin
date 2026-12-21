@@ -521,6 +521,7 @@ async function prepareEdit(
     ? null
     : snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.originalId!.toLowerCase()) ?? null
   const existing = original ?? snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.profile.id.toLowerCase()) ?? null
+  const storedOriginalId = input.originalId === null ? null : ownedAgentID(original)
 
   if (input.originalId !== null && original === null) {
     return validationFailure(input.targetPath, `Agent "${input.originalId}" was not found.`)
@@ -571,7 +572,7 @@ async function prepareEdit(
   }
 
   const existingIDs = existingAgentIDs(snapshot.agents)
-  const issues = validateProfile(input.profile, { originalId: input.originalId, existingIDs })
+  const issues = validateProfile(input.profile, { originalId: storedOriginalId ?? input.originalId, existingIDs })
   const modelIssue = await validateModel(ctx, input.profile.model)
   if (modelIssue !== null) issues.push({ field: "model", message: modelIssue })
   if (issues.length > 0) {
