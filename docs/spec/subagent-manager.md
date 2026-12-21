@@ -46,10 +46,10 @@ The MVP excludes:
 
 The package has four parts:
 
-1. A server plugin owns validation, source discovery, locking, backup, JSONC edits, atomic replacement, and reload verification.
+1. A server plugin owns validation, source discovery, locking, backup, JSONC edits, exclusive protected creation, atomic replacement, and reload verification.
 2. A TUI plugin renders the dialog, collects edits, and calls the server through RPC.
 3. A shared RPC contract defines the request and response types used by both parts.
-4. A small native helper calls Windows `ReplaceFileW` for ACL-preserving replacement.
+4. A small native helper creates protected files exclusively and calls Windows `ReplaceFileW` for ACL-preserving replacement.
 
 The package name is `@alexzzzz/opencode-subagents-plugin`. It loads from a private local plugin directory. It is not published to a public registry in the MVP.
 
@@ -87,9 +87,9 @@ System prompt ownership follows key presence. An entry without a `system` key in
 - `description` is required and must not be empty.
 - The system prompt may be empty. Its key presence preserves ownership as described under the data model.
 
-Creating or renaming to a visible built-in ID opens that built-in as an override after confirmation. Hidden `title`, `summary`, and `compaction` agents are not listed or edited.
+Creating a new override for a visible built-in ID, or renaming an existing profile to a visible built-in ID, requires a dedicated confirmation view before Save proceeds. Cancelling confirmation returns to editing with the draft intact. Saving writes or opens the visible built-in agent as a global override. Hidden `title`, `summary`, and `compaction` agents are not listed or edited.
 
-A rename updates exact `action: "subagent"` permission references in the same global configuration. The UI warns that project, system, command, and other external references are not scanned.
+Renaming an existing profile requires confirmation with a clear warning that only exact same-config `action: "subagent"` references are updated; project, system, command, and other external references are not scanned or updated.
 
 ## Source rules
 
@@ -98,9 +98,9 @@ OpenCode global configuration can contribute agents from `opencode.json`, `openc
 The manager writes JSONC. It does not create Markdown shadows.
 
 - If exactly one JSON or JSONC source owns the ID, edit that source in place.
-- If no global source defines the ID, create `opencode.jsonc` and add the profile.
+- If no global source defines the ID, create `opencode.jsonc` with the native helper's exclusive, protected creation.
 - If a Markdown-only source defines the ID, show the agent read-only with a manual migration note.
-- If more than one global source defines the ID, show the agent read-only, list every source path and the highest-precedence source, and block edit, rename, Delete, and Reset.
+- If more than one global source defines the ID, show the agent read-only with the read-only reason, list every contributing source path in precedence order, mark the highest-precedence source, and block edit, rename, Delete, and Reset.
 - If a V1-shaped entry owns the ID, show it read-only with a manual migration note.
 - If a project, system, or managed source supplies a different effective value, the global save still succeeds and the UI shows a warning with the effective result.
 
@@ -121,7 +121,7 @@ The profile form contains:
 - Permission summary with the rule count and an "Edit permissions" action.
 - Save, Cancel, and Delete or Reset actions.
 
-Read-only profiles show a banner that names the reason. Fields and destructive actions are disabled before Save can start. Save is also disabled when the draft is unchanged.
+Read-only profiles show a banner that names the reason. A multi-source agent also lists every contributing source path in precedence order and marks the highest-precedence source. Fields and destructive actions are disabled before Save can start. Save is also disabled when the draft is unchanged.
 
 ### Model picker
 
@@ -131,9 +131,9 @@ The model picker is a nested dialog with a search field. The first option is "In
 
 The permission editor is a nested dialog with two columns.
 
-The left column edits the profile rules in configuration order. Each row has action, resource, and effect fields plus move-up, move-down, and remove actions. New rules append to the end. A new rule starts blank, and Save stays disabled until action, resource, and effect are complete. An exact duplicate rule is rejected with an inline warning.
+The left column lists the profile rules in configuration order. Each row shows action, resource, and effect; the selected row is edited in a composer, new rules append to the end, and move-up, move-down, and remove actions change the list. A new rule starts with empty action and resource and effect `allow`. The composer cannot commit an empty action, an empty resource, or an exact duplicate rule, and shows the reason inline; the profile Save stays disabled while any rule is invalid or duplicated.
 
-The action field accepts known actions and free-form strings for plugin and MCP tools. `*` is an explicit option. The resource field is free-form, must not be empty, and accepts `*` and `?`. Hints depend on the selected action. The plugin does not validate that a path, command, URL, skill, or agent exists.
+The action field is a free-form non-empty string with no fixed action catalog, and it offers a selectable `*` wildcard action. The resource field is a free-form non-empty string and accepts `*` and `?` wildcards. The effect is chosen only by cycling through `allow`, `ask`, and `deny`; it is never free-typed, and no other value can enter the composer. There are no per-action hints, and the plugin does not validate that an action, path, command, URL, skill, or agent exists.
 
 The right column shows the effective preview. It is read-only and labelled as an approximation. It shows merged configured rules in order. It attributes no rule to a source and does not claim to include runtime approvals, saved approvals, plugin hooks, or managed policy.
 
@@ -166,12 +166,22 @@ Model picker:
 Permission editor:
 
 - `Up` and `Down` select a rule.
-- `a` focuses the new-rule composer.
+- `Enter` edits the selected rule.
+- `a` opens the new-rule composer.
 - `x` removes the selected rule.
 - `Shift+Up` and `Shift+Down` reorder the selected rule.
 - `Esc` closes.
 
+Rule composer:
+
+- `Tab` and `Shift+Tab` move between action, resource, and effect.
+- `Left` and `Right` cycle the effect through `allow`, `ask`, and `deny`; clicking the effect row also cycles it.
+- `Enter` moves to the next field, and commits from the effect field.
+- `Esc` returns to the rule list without committing.
+
 Destructive actions require typing the agent ID, then `Enter`. Delete and Reset require this confirmation. A dirty draft requires confirmation before Cancel, Escape, or close.
+
+Saving a new override for a visible built-in ID, or renaming an existing profile to a visible built-in ID, opens a dedicated confirmation view before Save proceeds. Renaming any existing profile also opens that view with the unscanned-external-reference warning. In the confirmation view, `Enter` confirms Save and `Esc` returns to editing with the draft intact.
 
 Focus starts in the agent list. Opening an editor moves focus to the first field. Closing returns focus to the list.
 
@@ -188,12 +198,12 @@ Save is one server-side transaction:
 3. Re-read the target and compare its content hash with the hash from the edit session.
 4. Apply targeted `jsonc-parser.modify` edits at the exact agent paths.
 5. Reparse the result and compare the parsed before and after objects. Only intended paths may change.
-6. Create a protected backup with a non-config suffix.
-7. Write a same-directory temporary file with a protected DACL.
-8. Flush the file.
-9. Replace the target with `ReplaceFileW` through the native helper.
-10. Verify the target hash and DACL.
-11. Wait for the host configuration reload and verify the effective agent.
+6. Publish the edited document using the path that matches whether the target exists.
+7. Wait for the host configuration reload and verify the effective agent.
+
+An existing target is published by creating a protected backup with a non-config suffix, writing a same-directory temporary file with a protected DACL, flushing it, replacing the target with `ReplaceFileW` through the native helper, and verifying the target hash and DACL against the written content and the backup.
+
+A missing target is created directly at its path by the native helper's exclusive protected creation operation (`CREATE_NEW` with a protected DACL), which writes and flushes the content. The server then verifies the resulting target hash. If the target exists when creation is attempted, the save returns a conflict and leaves the external file untouched. A failed attempt removes only output created by that attempt. Plain filesystem rename is never used to publish the new configuration.
 
 Before taking the lock, the server applies the edit to the current target content. When the edited document would be identical, the save is a no-op: it performs no locking, file write, backup, watcher subscription, or reload verification, and does not report a reload. The dialog disables Save for an unchanged draft, and the server still treats identical edited text as unchanged when called directly.
 
@@ -201,11 +211,11 @@ The dialog is busy for the whole operation. Duplicate Save, field edits, Cancel,
 
 ### Conflict
 
-If the content hash changes before commit, abort without writing. Keep the draft in memory and show a "config changed on disk" state. Offer Reload, with a confirmation that the draft will be discarded, or Cancel. Never merge automatically.
+If the content hash changes before commit, or a missing target appears before exclusive creation, abort without overwriting. Keep the draft in memory and show a "config changed on disk" state. Offer Reload, with a confirmation that the draft will be discarded, or Cancel. Never merge automatically.
 
 ### Write failure
 
-A lock, backup, or replacement failure is a failed save. The target remains unchanged or is restored from the backup when that is safe. Show the exact path and error, and offer retry after the cause is fixed.
+A lock, backup, replacement, or exclusive creation failure is a failed save. The target remains unchanged or is restored from the backup when that is safe. Failed exclusive creation removes only its own partial output, and any external file at the target is never deleted. Show the exact path and error, and offer retry after the cause is fixed.
 
 ### Reload not confirmed
 
@@ -219,6 +229,7 @@ A successful global save remains saved when a project, system, or managed source
 
 - Use `jsonc-parser` `modify` and `applyEdits` for targeted edits. Do not stringify the whole document.
 - Preserve comments, trailing commas, indentation, and line endings where practical.
+- A missing target configuration is created directly at its path through exclusive, protected creation. Existing targets use a same-directory temporary file, a protected backup, and `ReplaceFileW`. Plain filesystem rename is not used.
 - Keep a plugin-owned lock file next to the target with a PID and timestamp. Use an exclusive create and a stale-lock recovery path.
 - Keep the last three backups per configuration file. Use names such as `.subagents-<timestamp>.bak`.
 - Keep backups beside the config with the same protection as the target. Never write backups to the repository or logs.
@@ -228,7 +239,7 @@ A successful global save remains saved when a project, system, or managed source
 
 ## Native helper
 
-The helper is a small N-API addon with one operation. It calls `ReplaceFileW` with `dwReplaceFlags = 0` and returns the exact Win32 error code. It does not expose generic filesystem access.
+The helper is a small N-API addon with three operations: `writeTemporary` creates a file exclusively with a protected DACL, writes and flushes the bytes, and removes only its own failed output; `replaceFile` calls `ReplaceFileW` with `dwReplaceFlags = 0`; `sameDacl` compares the DACL entries of two paths. Every operation returns the exact Win32 error code. It does not expose generic filesystem access.
 
 Packaging:
 
@@ -239,9 +250,10 @@ Packaging:
 - Must load in both Node and Bun runtimes used by OpenCode.
 - If the addon is missing, fails to load, fails hash verification, is blocked by Windows or antivirus, or has an unsupported architecture, the plugin becomes read-only.
 
-Replacement behavior:
+Creation and replacement behavior:
 
-- Same-directory temporary file with a protected DACL.
+- Missing target: `writeTemporary` creates the target directly with `CREATE_NEW` and a protected DACL, writes and flushes the content, and the server verifies the resulting hash. An existing target returns a conflict and is never overwritten or deleted; only output created by a failed attempt is removed.
+- Existing target: same-directory temporary file with a protected DACL.
 - Retry sharing and lock violations 32 and 33 with delays of 50, 100, 200, and 400 ms.
 - Inspect errors 1175 and 1176 before retry. Route 1177 to recovery.
 - Never use `REPLACEFILE_IGNORE_ACL_ERRORS` or `REPLACEFILE_IGNORE_MERGE_ERRORS`.
@@ -284,11 +296,12 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - Semantic diff checks that reject unintended changes.
 - Unchanged saves that perform no write, backup, watcher subscription, or reload verification.
 - Lock acquisition, stale lock recovery, hash conflict, and backup retention.
-- Native helper replacement on Windows x64, including sharing violations and ACL equality.
+- Exclusive creation of a missing configuration, conflict when the target appears before publish, protected DACL and hash verification, and failure cleanup limited to owned output.
+- Native helper creation and replacement on Windows x64, including sharing violations and ACL equality.
 - Reload timeout and unconfirmed state.
 - Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
 
-The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions, trigger a conflict, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
+The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, confirm a built-in collision and rename warning, inspect a multi-source agent, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
 
 ## Acceptance criteria
 
@@ -299,7 +312,8 @@ The implementation is ready when all of these hold:
 - A profile can inherit the parent model or pin an available model.
 - A profile without an owned system prompt keeps inheriting its bundled or lower-source prompt when saved, an explicit empty prompt stays explicit, and unchanged saves are inert.
 - Permission rules can be added, edited, reordered, removed, and previewed.
-- A multi-source, Markdown-only, V1, or unsupported-platform agent cannot be written.
+- A multi-source, Markdown-only, V1, or unsupported-platform agent cannot be written; a multi-source agent lists every source path in precedence order and marks the highest-precedence source.
+- Creating or renaming to a visible built-in ID requires confirmation, renaming warns that external references are not scanned, and cancelling confirmation returns to editing with the draft intact.
 - A conflicting external edit is detected and never overwritten.
 - A failed replacement leaves the target unchanged or recoverable from a protected backup.
 - A save reports success only after reload verification.

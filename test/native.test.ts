@@ -146,6 +146,24 @@ describe("native ReplaceFileW helper", () => {
     expect(await readFile(temporary, "utf8")).toBe("already here")
   })
 
+  test.skipIf(!supported)("creates a new file with a protected DACL", async () => {
+    const loaded = await loadNativeHelper()
+    if (loaded.helper === null) return
+    const { dir } = await fixture()
+    const target = path.join(dir, "created.jsonc")
+    const result = loaded.helper.writeTemporary(target, Buffer.from('{"agents":{}}'))
+    expect(result).toEqual({ ok: true, win32Error: 0 })
+    expect(await readFile(target, "utf8")).toBe('{"agents":{}}')
+    const escaped = target.replaceAll("'", "''")
+    const acl = spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", `[Console]::Out.Write((Get-Item -LiteralPath '${escaped}').GetAccessControl().AreAccessRulesProtected)`],
+      { encoding: "utf8", windowsHide: true },
+    )
+    expect(acl.status).toBe(0)
+    expect(acl.stdout.trim()).toBe("True")
+  })
+
   test.skipIf(!supported)("returns the exact sharing violation while a target handle has share mode 0", async () => {
     const loaded = await loadNativeHelper()
     if (loaded.helper === null) return

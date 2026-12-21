@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { copyFileSync, existsSync, rmSync, writeFileSync } from "node:fs"
-import { mkdtemp as mkdtempAsync, readFile, rm as rmAsync, writeFile } from "node:fs/promises"
+import { mkdtemp as mkdtempAsync, readdir, readFile, rm as rmAsync, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { backupPathFor, listBackups } from "../src/backups.ts"
@@ -34,10 +34,12 @@ const nextProfile: AgentProfile = {
 type FakeOptions = {
   script?: number[]
   onReplace?: (target: string) => void
+  onWrite?: (pathname: string) => void
   daclMatches?: boolean
   backupContent?: string
   skipBackup?: boolean
   writeError?: number
+  writeContent?: string
 }
 
 type FakeNative = NativeHelper & {
@@ -54,8 +56,17 @@ function fakeNative(options: FakeOptions = {}): FakeNative {
     lastTemporary: null,
     writeTemporary(pathname, data) {
       fake.lastTemporary = pathname
+      options.onWrite?.(pathname)
       if (options.writeError !== undefined) return { ok: false, win32Error: options.writeError }
-      writeFileSync(pathname, data, { flag: "wx" })
+      try {
+        writeFileSync(pathname, options.writeContent ?? data, { flag: "wx" })
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === "EEXIST") return { ok: false, win32Error: 80 }
+        if (code === "ENOENT") return { ok: false, win32Error: 3 }
+        if (code === "EACCES" || code === "EPERM") return { ok: false, win32Error: 5 }
+        throw error
+      }
       return { ok: true, win32Error: 0 }
     },
     replaceFile(target, temporary, backup) {
@@ -291,7 +302,7 @@ describe("save transaction", () => {
     expect(await readFile(target, "utf8")).toBe(base)
   })
 
-  test("creates a new configuration file without a backup", async () => {
+  test("creates a new configuration file exclusively at the target without a backup", async () => {
     const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-new-"))
     dirs.push(dir)
     const target = path.join(dir, "opencode.jsonc")
@@ -304,8 +315,80 @@ describe("save transaction", () => {
     if (result.status !== "committed") return
     expect(result.created).toBe(true)
     expect(result.backupPath).toBeNull()
-    expect(await readFile(target, "utf8")).toContain("New description")
+    const written = await readFile(target, "utf8")
+    expect(written).toContain("New description")
+    expect(result.hash).toBe(sha256Text(written))
+    expect(native.lastTemporary).toBe(target)
     expect(native.attempts).toBe(0)
+    expect(await readdir(dir)).toEqual(["opencode.jsonc"])
+  })
+
+  test("returns conflict and keeps external content when the new target appears before creation", async () => {
+    const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-race-"))
+    dirs.push(dir)
+    const target = path.join(dir, "opencode.jsonc")
+    const unrelated = path.join(dir, "keep.txt")
+    await writeFile(unrelated, "keep me", "utf8")
+    const external = '{"external":true}\n'
+    const native = fakeNative({
+      onWrite: (pathname) => {
+        if (pathname === target) writeFileSync(target, external, "utf8")
+      },
+    })
+    const result = await persistProfile(
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null, createMode: "subagent" },
+      options(native),
+    )
+    expect(result).toEqual({
+      status: "conflict",
+      path: target,
+      expectedHash: null,
+      currentHash: sha256Text(external),
+      message: "The configuration changed on disk after this edit session started.",
+    })
+    expect(await readFile(target, "utf8")).toBe(external)
+    expect(await readFile(unrelated, "utf8")).toBe("keep me")
+    expect((await readdir(dir)).sort()).toEqual(["keep.txt", "opencode.jsonc"])
+  })
+
+  test("reports a failed exclusive creation without deleting unrelated files", async () => {
+    const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-create-fail-"))
+    dirs.push(dir)
+    const target = path.join(dir, "opencode.jsonc")
+    const unrelated = path.join(dir, "keep.txt")
+    await writeFile(unrelated, "keep me", "utf8")
+    const native = fakeNative({ writeError: 5 })
+    const result = await persistProfile(
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null, createMode: "subagent" },
+      options(native),
+    )
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("publish")
+    expect(result.win32Error).toBe(5)
+    expect(result.backupPath).toBeNull()
+    expect(result.recoveryRequired).toBe(false)
+    expect(result.message).toBe("Exclusive protected creation of the new configuration failed with Win32 error 5.")
+    expect(existsSync(target)).toBe(false)
+    expect(await readFile(unrelated, "utf8")).toBe("keep me")
+    expect(await readdir(dir)).toEqual(["keep.txt"])
+  })
+
+  test("fails verification when the created file hash differs from the written content", async () => {
+    const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-verify-"))
+    dirs.push(dir)
+    const target = path.join(dir, "opencode.jsonc")
+    const native = fakeNative({ writeContent: "{}" })
+    const result = await persistProfile(
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null, createMode: "subagent" },
+      options(native),
+    )
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("verify")
+    expect(result.recoveryRequired).toBe(true)
+    expect(result.message).toBe("The new configuration hash does not match the written content.")
+    expect(await readFile(target, "utf8")).toBe("{}")
   })
 
   test("becomes read-only without the native helper", async () => {

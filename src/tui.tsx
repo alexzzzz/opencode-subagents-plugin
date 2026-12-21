@@ -4,7 +4,7 @@ import type { KeyEvent, TextareaRenderable } from "@opentui/core"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { SubagentManagerRpc } from "./rpc.ts"
 import type { SaveResult, SnapshotOutput } from "./rpc.ts"
-import type { EffectiveAgent, PermissionEffect, PermissionRule } from "./types.ts"
+import type { EffectiveAgent, PermissionRule } from "./types.ts"
 import {
   defaultDraftID,
   draftEquals,
@@ -12,14 +12,18 @@ import {
   emptyDraft,
   issueFor,
   localIssues,
+  orderedSources,
   readOnlyReason,
+  saveConfirmation,
   type Draft,
+  type SaveConfirmation,
 } from "./tui/draft.ts"
 import { availableModelValues, buildModelOptions, modelLabel, type ModelInfoLike } from "./tui/models.ts"
 import {
   applyComposer,
   composerFromRule,
   composerIssue,
+  cycleEffect,
   emptyComposer,
   moveRule,
   removeRule,
@@ -28,9 +32,10 @@ import {
 import { buildRemoveRequest, buildSaveRequest, type OperationRequest } from "./tui/operation.ts"
 
 type Focus = "list" | "id" | "description" | "model" | "system" | "permissions"
-type View = "main" | "model" | "permissions" | "confirm" | "discard" | "conflict" | "failure"
+type View = "main" | "model" | "permissions" | "confirm" | "save-confirm" | "discard" | "conflict" | "failure"
 
 const FIELD_ORDER: Focus[] = ["id", "description", "model", "system", "permissions"]
+const COMPOSER_HINT = "Tab next · ←/→ effect · Enter next/commit · Esc back"
 
 export default Plugin.define({
   id: "subagents.manager.tui",
@@ -124,6 +129,11 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   const readOnly = createMemo(() => {
     const snap = snapshot()
     return snap ? readOnlyReason(snap, selectedAgent()) : null
+  })
+  const pendingConfirmation = createMemo(() => saveConfirmation(draft(), selectedAgent()))
+  const displayedSources = createMemo(() => {
+    const agent = selectedAgent()
+    return agent !== null && agent.sources.length > 1 ? orderedSources(agent.sources) : []
   })
   const canSave = createMemo(
     () => snapshot() !== null && mode() === "edit" && !busy() && readOnly() === null && issues().length === 0 && dirty(),
@@ -260,6 +270,16 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     setPermEditing("compose")
   }
 
+  function composerEffectFocused(): boolean {
+    return view() === "permissions" && permEditing() === "compose" && permComposeField() === "effect"
+  }
+
+  function cycleComposerEffect(delta: number) {
+    if (busy()) return
+    setPermComposer({ ...permComposer(), effect: cycleEffect(permComposer().effect, delta) })
+    setPermError(null)
+  }
+
   function commitComposer() {
     const problem = composerIssue(permComposer(), permRules(), permComposeIndex())
     if (problem !== null) {
@@ -348,6 +368,23 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       if (first) setStatus(first.message)
       return
     }
+    if (saveConfirmation(draft(), selectedAgent()) !== null) {
+      setView("save-confirm")
+      return
+    }
+    await performSave()
+  }
+
+  async function confirmSave() {
+    if (busy() || !canSave()) return
+    setView("main")
+    await performSave()
+  }
+
+  async function performSave() {
+    if (busy()) return
+    const snap = snapshot()
+    if (!snap) return
     const request = buildSaveRequest({ draft: draft(), agent: selectedAgent(), snapshot: snap })
     setBusy(true)
     setStatus("Saving…")
@@ -471,7 +508,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       closePermissionEditor()
       return
     }
-    if (view() === "confirm") {
+    if (view() === "confirm" || view() === "save-confirm") {
       setView("main")
       return
     }
@@ -560,7 +597,6 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       key.preventDefault()
       if (permComposeField() === "action") setPermComposeField("resource")
       else if (permComposeField() === "resource") setPermComposeField("effect")
-      else commitComposer()
     }
   }
 
@@ -648,14 +684,23 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
         enabled: () =>
           !busy() &&
           ((view() === "main" && focus() === "list") ||
-            (view() === "permissions" && permEditing() === "list") ||
+            (view() === "permissions" && (permEditing() === "list" || composerEffectFocused())) ||
+            view() === "save-confirm" ||
             view() === "discard"),
         run: () => {
+          if (view() === "save-confirm") {
+            void confirmSave()
+            return
+          }
           if (view() === "discard") {
             discardDraft()
             return
           }
           if (view() === "permissions") {
+            if (permEditing() === "compose") {
+              commitComposer()
+              return
+            }
             const rule = permRules()[permIndex()]
             if (rule) startComposer(rule, permIndex())
             return
@@ -676,20 +721,44 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
           !busy() &&
           view() !== "model" &&
           view() !== "confirm" &&
-          !(view() === "permissions" && permEditing() === "compose"),
+          !(view() === "permissions" && permEditing() === "compose" && !composerEffectFocused()),
         run: cancel,
       },
       {
         id: "subagents.manager.tab",
         bind: "tab",
-        enabled: () => !busy() && view() === "main" && mode() === "edit" && !isTextFocus(),
-        run: () => cycleFocus(1),
+        enabled: () => !busy() && ((view() === "main" && mode() === "edit" && !isTextFocus()) || composerEffectFocused()),
+        run: () => {
+          if (composerEffectFocused()) {
+            setPermComposeField("action")
+            return
+          }
+          cycleFocus(1)
+        },
       },
       {
         id: "subagents.manager.shift-tab",
         bind: "shift+tab",
-        enabled: () => !busy() && view() === "main" && mode() === "edit" && !isTextFocus(),
-        run: () => cycleFocus(-1),
+        enabled: () => !busy() && ((view() === "main" && mode() === "edit" && !isTextFocus()) || composerEffectFocused()),
+        run: () => {
+          if (composerEffectFocused()) {
+            setPermComposeField("resource")
+            return
+          }
+          cycleFocus(-1)
+        },
+      },
+      {
+        id: "subagents.manager.composer-effect-prev",
+        bind: "left",
+        enabled: () => !busy() && composerEffectFocused(),
+        run: () => cycleComposerEffect(-1),
+      },
+      {
+        id: "subagents.manager.composer-effect-next",
+        bind: "right",
+        enabled: () => !busy() && composerEffectFocused(),
+        run: () => cycleComposerEffect(1),
       },
       {
         id: "subagents.manager.model",
@@ -836,10 +905,11 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   function StatusBar() {
     const hints = createMemo(() => {
       if (busy()) return "Please wait…"
+      if (view() === "save-confirm") return "Enter confirm save · Esc return to editing"
       if (view() === "model") return "Type to filter · ↑↓ select · Enter choose · Esc close"
       if (view() === "permissions") {
         return permEditing() === "compose"
-          ? "Tab next · Enter commit · Esc back"
+          ? COMPOSER_HINT
           : "↑↓ select · Enter edit · a add · x remove · Shift+↑↓ reorder · Esc close"
       }
       if (view() === "confirm") return "Type the agent ID, then Enter · Esc cancel"
@@ -869,10 +939,22 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     const issue = (field: "id" | "description" | "model" | "permissions" | "document") => issueFor(issues(), field)
     return (
       <box flexDirection="column" flexGrow={1} gap={1}>
-        <Show when={mode() === "edit" && readonly !== null}>
+        <Show when={readonly !== null && (mode() === "edit" || agent !== null)}>
           <text fg={colors.warning} wrapMode="word">
             Read-only: {readonly}
           </text>
+        </Show>
+        <Show when={displayedSources().length > 0}>
+          <Field label="Sources (precedence order, lowest to highest)">
+            <For each={displayedSources()}>
+              {(source, index) => (
+                <text fg={source.highest ? colors.warning : colors.text} wrapMode="word">
+                  {index() + 1}. {source.path}
+                  {source.highest ? " (highest precedence)" : ""}
+                </text>
+              )}
+            </For>
+          </Field>
         </Show>
         <Show when={mode() === "browse" && agent === null}>
           <text fg={colors.muted}>Select an agent, or press n to create one.</text>
@@ -1149,7 +1231,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
                   <input
                     value={permComposer().action}
                     focused={permComposeField() === "action" && !busy()}
-                    placeholder="action, e.g. edit, shell, subagent, *"
+                    placeholder="action, free-form, e.g. edit, shell, subagent, *"
                     onInput={(value) => {
                       if (!busy()) setPermComposer({ ...permComposer(), action: value })
                     }}
@@ -1157,10 +1239,21 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
                     backgroundColor={colors.input}
                     focusedBackgroundColor={colors.selected}
                   />
+                  <text
+                    fg={colors.muted}
+                    onMouseDown={() => {
+                      if (busy()) return
+                      setPermComposer({ ...permComposer(), action: "*" })
+                      setPermComposeField("resource")
+                      setPermError(null)
+                    }}
+                  >
+                    [*] use wildcard action
+                  </text>
                   <input
                     value={permComposer().resource}
                     focused={permComposeField() === "resource" && !busy()}
-                    placeholder="resource, e.g. * or /path/**"
+                    placeholder="resource, free-form, accepts * and ? wildcards"
                     onInput={(value) => {
                       if (!busy()) setPermComposer({ ...permComposer(), resource: value })
                     }}
@@ -1168,21 +1261,24 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
                     backgroundColor={colors.input}
                     focusedBackgroundColor={colors.selected}
                   />
-                  <input
-                    value={permComposer().effect}
-                    focused={permComposeField() === "effect" && !busy()}
-                    placeholder="allow | ask | deny"
-                    onInput={(value) => {
-                      if (!busy()) setPermComposer({ ...permComposer(), effect: value as PermissionEffect })
+                  <box
+                    flexDirection="row"
+                    gap={1}
+                    backgroundColor={permComposeField() === "effect" && !busy() ? colors.selected : undefined}
+                    onMouseDown={() => {
+                      if (busy()) return
+                      setPermComposeField("effect")
+                      cycleComposerEffect(1)
                     }}
-                    onKeyDown={onComposerKey}
-                    backgroundColor={colors.input}
-                    focusedBackgroundColor={colors.selected}
-                  />
+                  >
+                    <text fg={colors.muted}>Effect</text>
+                    <text fg={colors.text}>◀ {permComposer().effect} ▶</text>
+                    <text fg={colors.faint}>←/→ cycle</text>
+                  </box>
                   <Show when={permError()}>
                     {(message: () => string) => <text fg={colors.error}>{message()}</text>}
                   </Show>
-                  <text fg={colors.faint}>Tab next · Enter commit · Esc back</text>
+                  <text fg={colors.faint}>{COMPOSER_HINT}</text>
                 </box>
               </Show>
             </box>
@@ -1221,6 +1317,23 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
           <Show when={status()}>
             {(message: () => string) => <text fg={colors.error}>{message()}</text>}
           </Show>
+        </Show>
+
+        <Show when={view() === "save-confirm"}>
+          <text fg={colors.text}>{confirmSaveTitle(pendingConfirmation())}</text>
+          <Show when={pendingConfirmation()?.builtInTarget}>
+            <text fg={colors.warning} wrapMode="word">
+              Saving writes a global override for the visible built-in agent "{draft().id}". The built-in definition stays bundled; this entry overrides it and can be reset later.
+            </text>
+          </Show>
+          <Show when={pendingConfirmation()?.rename}>
+            <text fg={colors.warning} wrapMode="word">
+              Renaming "{selectedAgent()?.id ?? ""}" to "{draft().id}" updates only exact same-config action: "subagent" references in the same global configuration. Project, system, command, and other external references are not scanned or updated.
+            </text>
+          </Show>
+          <text fg={colors.muted} wrapMode="word">
+            Press Enter to save, or Esc to return to editing. The draft is kept.
+          </text>
         </Show>
 
         <Show when={view() === "discard"}>
@@ -1262,6 +1375,13 @@ function clampOffset(index: number, offset: number, rows: number, total: number)
   if (index < offset) return index
   if (index >= offset + rows) return Math.min(index - rows + 1, total - rows)
   return offset
+}
+
+function confirmSaveTitle(confirmation: SaveConfirmation | null): string {
+  if (confirmation?.builtInTarget && confirmation.rename) return "Confirm rename to built-in agent"
+  if (confirmation?.builtInTarget) return "Confirm built-in override"
+  if (confirmation?.rename) return "Confirm rename"
+  return "Confirm save"
 }
 
 function permissionSummary(rules: readonly PermissionRule[]): string {
