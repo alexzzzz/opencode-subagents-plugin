@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { formatModelRef, ownedAgentID, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
+import { FileReadError } from "./file-read.ts"
 import { sha256File } from "./hash.ts"
 import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native.ts"
 import {
@@ -177,12 +178,18 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
     system: input.system,
     permissions: input.permissions,
   }
-  const prepared = await prepareEdit(ctx, state, {
-    profile,
-    originalId: input.originalId,
-    targetPath: input.targetPath,
-    baseHash: input.baseHash,
-  })
+  let prepared: PreparedEdit
+  try {
+    prepared = await prepareEdit(ctx, state, {
+      profile,
+      originalId: input.originalId,
+      targetPath: input.targetPath,
+      baseHash: input.baseHash,
+    })
+  } catch (error) {
+    if (error instanceof FileReadError) return readFailure(input.targetPath, error.message)
+    throw error
+  }
   if (prepared.status !== "ready") return prepared.result
 
   const reloadContext = ctx as unknown as ReloadContext
@@ -382,7 +389,16 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, input: Rec
 }
 
 async function removeProfile(ctx: ServerContext, state: ManagerState, input: RemoveInput): Promise<SaveResult> {
-  const { snapshot, sources } = await buildSnapshotWithSourcesFor(ctx, state)
+  let snapshot: SnapshotOutput
+  let sources: DiscoveredSources
+  try {
+    const current = await buildSnapshotWithSourcesFor(ctx, state)
+    snapshot = current.snapshot
+    sources = current.sources
+  } catch (error) {
+    if (error instanceof FileReadError) return readFailure(input.targetPath, error.message)
+    throw error
+  }
   const agent = snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.id.toLowerCase())
   if (!agent) {
     return {
@@ -589,15 +605,19 @@ async function prepareEdit(
 function validationFailure(targetPath: string, message: string): PreparedEdit {
   return {
     status: "not-ready",
-    result: {
-      status: "failed",
-      path: targetPath,
-      stage: "validation",
-      message,
-      win32Error: null,
-      backupPath: null,
-      recoveryRequired: false,
-    },
+    result: readFailure(targetPath, message, "validation"),
+  }
+}
+
+function readFailure(path: string, message: string, stage = "read"): SaveResult {
+  return {
+    status: "failed",
+    path,
+    stage,
+    message,
+    win32Error: null,
+    backupPath: null,
+    recoveryRequired: false,
   }
 }
 

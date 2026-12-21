@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
@@ -1267,6 +1267,31 @@ describe("server persistence failure mapping", () => {
     })
     expect(existsSync(f.jsoncPath)).toBe(false)
     expect(readdirSync(f.configDir)).toEqual([])
+    expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("maps an unreadable configuration to a structured read failure", async () => {
+    const f = await fixture({ files: { "opencode.jsonc": '{"agents":{}}' } })
+    rmSync(f.jsoncPath, { force: true })
+    mkdirSync(f.jsoncPath)
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: null,
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: null,
+    })
+
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("read")
+    expect(result.win32Error).toBeNull()
+    expect(result.message).toContain("EISDIR")
+    expect(result.backupPath).toBeNull()
     expect(f.host.reloadCalls).toBe(0)
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })

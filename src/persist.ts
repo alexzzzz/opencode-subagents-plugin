@@ -1,5 +1,6 @@
-import { readFile, unlink } from "node:fs/promises"
+import { unlink } from "node:fs/promises"
 import { backupPathFor, cleanupStaleTemps, pruneBackups, temporaryPathFor } from "./backups.ts"
+import { readFileWithRetry, type FileReadOptions } from "./file-read.ts"
 import { sha256Bytes } from "./hash.ts"
 import { applyAgentEdit, applyAgentRemove } from "./jsonc.ts"
 import { acquireLock, lockPathFor, LockTimeoutError } from "./lock.ts"
@@ -29,6 +30,8 @@ export type PersistOptions = {
   lockTimeoutMs?: number
   staleLockMs?: number
   keepBackups?: number
+  /** Overrides the filesystem read used for target and backup reads. */
+  readFile?: (pathname: string) => Promise<Buffer>
   /** Called once only when a committed change is about to be written. */
   onBeforeWrite?: () => void
 }
@@ -110,8 +113,11 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
   const now = options.now ?? (() => new Date())
   const random = options.random ?? (() => crypto.randomUUID().replaceAll("-", "").slice(0, 16))
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const readOptions: FileReadOptions = { sleep, read: options.readFile }
 
-  const preflight = await readCurrent(input.targetPath)
+  const preflightResult = await readCurrent(input.targetPath, readOptions)
+  if (!preflightResult.ok) return failed(input.targetPath, "read", preflightResult.message, null, null, false)
+  const preflight = preflightResult.file
   const preflightConflict = checkBaseHash(input, preflight)
   if (preflightConflict) return preflightConflict
   let preflightEdited: string
@@ -155,7 +161,9 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
   let backupPath: string | null = null
   try {
     await cleanupStaleTemps(input.targetPath)
-    const current = await readCurrent(input.targetPath)
+    const currentResult = await readCurrent(input.targetPath, readOptions)
+    if (!currentResult.ok) return failed(input.targetPath, "read", currentResult.message, null, backupPath, false)
+    const current = currentResult.file
     const conflict = checkBaseHash(input, current)
     if (conflict) return conflict
 
@@ -197,7 +205,11 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
         return failed(input.targetPath, "temporary", `Protected temporary file creation failed with Win32 error ${written.win32Error}.`, written.win32Error, null, false)
       }
 
-      const beforeReplace = await readCurrent(input.targetPath)
+      const beforeReplaceResult = await readCurrent(input.targetPath, readOptions)
+      if (!beforeReplaceResult.ok) {
+        return failed(input.targetPath, "read", beforeReplaceResult.message, null, backupPath, false)
+      }
+      const beforeReplace = beforeReplaceResult.file
       if (!beforeReplace.exists || beforeReplace.hash !== current.hash) {
         await removeIfExists(temporaryPath)
         temporaryPath = null
@@ -213,7 +225,7 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
         originalHash: current.hash!,
         newHash,
         sleep,
-        readCurrent,
+        readCurrent: (pathname) => readCurrent(pathname, readOptions),
       })
 
       if (replacement.status === "conflict") {
@@ -243,10 +255,11 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
         backup: backupPath,
         newHash,
         originalHash: current.hash!,
+        readCurrent: (pathname) => readCurrent(pathname, readOptions),
       })
       if (verified !== null) return failed(input.targetPath, "verify", verified, null, backupPath, true)
 
-      await pruneBackups(input.targetPath, options.keepBackups ?? 3)
+      await pruneBackups(input.targetPath, options.keepBackups ?? 3, backupPath)
       return {
         status: "committed",
         path: input.targetPath,
@@ -262,7 +275,7 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
     // only the output it created when its write or flush fails.
     const created = options.native.writeTemporary(input.targetPath, bytes)
     if (!created.ok) {
-      const appeared = await readAfterFailedCreate(input.targetPath)
+      const appeared = await readAfterFailedCreate(input.targetPath, readOptions)
       if (appeared.exists) return conflictResult(input.targetPath, null, appeared.hash)
       return failed(
         input.targetPath,
@@ -273,7 +286,12 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
         false,
       )
     }
-    const after = await readCurrent(input.targetPath)
+    const afterResult = await readCurrent(input.targetPath, readOptions)
+    if (!afterResult.ok) {
+      await removeIfExists(input.targetPath)
+      return failed(input.targetPath, "verify", afterResult.message, null, null, true)
+    }
+    const after = afterResult.file
     if (!after.exists || after.hash !== newHash) {
       // Creation succeeded above on a path that did not exist, so this file is
       // this attempt's failed output; remove it and leave unrelated files alone.
@@ -295,24 +313,25 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
 }
 
 type CurrentFile = { exists: boolean; text: string; hash: string | null }
+type CurrentRead = { ok: true; file: CurrentFile } | { ok: false; message: string }
 
-async function readCurrent(targetPath: string): Promise<CurrentFile> {
-  try {
-    const bytes = await readFile(targetPath)
-    return { exists: true, text: bytes.toString("utf8"), hash: sha256Bytes(bytes) }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false, text: "", hash: null }
-    throw error
+async function readCurrent(targetPath: string, readOptions: FileReadOptions): Promise<CurrentRead> {
+  const result = await readFileWithRetry(targetPath, readOptions)
+  if (!result.ok) {
+    if (result.notFound) return { ok: true, file: { exists: false, text: "", hash: null } }
+    return { ok: false, message: result.message }
   }
+  const bytes = result.bytes
+  return { ok: true, file: { exists: true, text: bytes.toString("utf8"), hash: sha256Bytes(bytes) } }
 }
 
-async function readAfterFailedCreate(targetPath: string): Promise<{ exists: boolean; hash: string | null }> {
-  try {
-    const current = await readCurrent(targetPath)
-    return { exists: current.exists, hash: current.hash }
-  } catch {
-    return { exists: await exists(targetPath), hash: null }
-  }
+async function readAfterFailedCreate(
+  targetPath: string,
+  readOptions: FileReadOptions,
+): Promise<{ exists: boolean; hash: string | null }> {
+  const current = await readCurrent(targetPath, readOptions)
+  if (current.ok) return { exists: current.file.exists, hash: current.file.hash }
+  return { exists: await exists(targetPath), hash: null }
 }
 
 function checkBaseHash(input: { targetPath: string; baseHash: string | null }, current: CurrentFile): PersistResult | null {
@@ -367,14 +386,25 @@ async function replaceWithRetry(input: {
   originalHash: string
   newHash: string
   sleep: (ms: number) => Promise<void>
-  readCurrent: (path: string) => Promise<CurrentFile>
+  readCurrent: (path: string) => Promise<CurrentRead>
 }): Promise<ReplaceResult> {
   for (let attempt = 0; attempt < RETRY_DELAYS.length + 1; attempt++) {
     const result = input.native.replaceFile(input.target, input.temporary, input.backup)
     if (result.ok) return { status: "ok" }
 
     const code = result.win32Error
-    const current = await input.readCurrent(input.target)
+    const currentResult = await input.readCurrent(input.target)
+    if (!currentResult.ok) {
+      return {
+        status: "failed",
+        stage: "read",
+        message: currentResult.message,
+        win32Error: code,
+        recoveryRequired: false,
+        committed: false,
+      }
+    }
+    const current = currentResult.file
     if (current.hash === input.newHash) return { status: "ok" }
 
     if (isRetryableWin32Error(code)) {
@@ -457,12 +487,17 @@ async function verifyCommitted(input: {
   backup: string
   newHash: string
   originalHash: string
+  readCurrent: (path: string) => Promise<CurrentRead>
 }): Promise<string | null> {
-  const target = await readCurrent(input.target)
+  const targetResult = await input.readCurrent(input.target)
+  if (!targetResult.ok) return targetResult.message
+  const target = targetResult.file
   if (!target.exists || target.hash !== input.newHash) {
     return "The committed target hash does not match the written content."
   }
-  const backup = await readCurrent(input.backup)
+  const backupResult = await input.readCurrent(input.backup)
+  if (!backupResult.ok) return backupResult.message
+  const backup = backupResult.file
   if (!backup.exists) return "The protected backup was not created."
   if (backup.hash !== input.originalHash) return "The protected backup hash does not match the original content."
   const acl = input.native.sameDacl(input.target, input.backup)

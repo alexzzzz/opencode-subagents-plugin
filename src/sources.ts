@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises"
 import path from "node:path"
+import { FileReadError, readFileWithRetry } from "./file-read.ts"
 import { sha256Bytes } from "./hash.ts"
 import {
   formatModelRef,
@@ -76,7 +77,9 @@ export async function discoverSources(configDir: string): Promise<DiscoveredSour
   const documents: JSONDocumentSource[] = []
   for (const documentPath of jsonDocumentPaths(configDir)) {
     if (!(await exists(documentPath))) continue
-    const text = await readFile(documentPath, "utf8")
+    const read = await readFileWithRetry(documentPath)
+    if (!read.ok) throw new FileReadError(read.message)
+    const text = read.bytes.toString("utf8")
     const parsed = parseJsonc(text)
     const parseError = parsed.errors.length > 0 ? `JSONC parse error at offset ${parsed.errors[0]!.offset}` : null
     const agents = new Map<string, { key: string; entry: Record<string, unknown> }>()
