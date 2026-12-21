@@ -137,6 +137,21 @@ describe("source ownership decisions", () => {
     expect(agent.target).toEqual({ path: path.join(dir, "opencode.jsonc"), exists: false, hash: null })
   })
 
+  test("shows an effective-only custom agent read-only with no writable target", async () => {
+    const dir = await fixture({})
+    const snap = await snapshot(dir, {
+      effective: [
+        { id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false, permissions: [] },
+      ],
+    })
+    const agent = snap.agents.find((candidate) => candidate.id === "proj")!
+    expect(agent.kind).toBe("custom")
+    expect(agent.sources).toEqual([])
+    expect(agent.target).toBeNull()
+    expect(agent.editable).toBe(false)
+    expect(agent.readOnlyReason).toContain("no global JSON or JSONC source")
+  })
+
   test("classifies an existing same-ID entry as a built-in override", async () => {
     const dir = await fixture({
       "opencode.jsonc": JSON.stringify({ agents: { general: { description: "Custom general", mode: "subagent" } } }),

@@ -122,4 +122,29 @@ describe("operation request snapshots", () => {
   test("remove snapshot is unavailable when the agent has no target", () => {
     expect(buildRemoveRequest(agent({ target: null }))).toBeNull()
   })
+
+  test("remove snapshot is unavailable for a built-in without a global override", () => {
+    const builtIn = agent({
+      id: "general",
+      kind: "builtin",
+      builtIn: true,
+      sources: [],
+      sourcePath: null,
+      target: { path: "C:/config/opencode.jsonc", exists: false, hash: null },
+    })
+    expect(buildRemoveRequest(builtIn)).toBeNull()
+  })
+
+  test("remove snapshot is unavailable for an effective-only custom agent", () => {
+    const effectiveOnly = agent({
+      id: "proj",
+      kind: "custom",
+      sources: [],
+      sourcePath: null,
+      target: null,
+      editable: false,
+      readOnlyReason: "This agent has no global JSON or JSONC source; it is defined only by project or system sources.",
+    })
+    expect(buildRemoveRequest(effectiveOnly)).toBeNull()
+  })
 })

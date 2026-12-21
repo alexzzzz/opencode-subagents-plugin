@@ -72,6 +72,8 @@ export type BuildSnapshotInput = {
 
 const V1_AGENT_KEYS = ["prompt", "disable", "permission", "tools", "temperature", "top_p", "maxSteps", "variant"]
 const WRITABILITY_REASON = "The server configuration is not writable by the server process."
+export const NO_GLOBAL_SOURCE_REASON =
+  "This agent has no global JSON or JSONC source; it is defined only by project or system sources."
 
 export async function discoverSources(configDir: string): Promise<DiscoveredSources> {
   const documents: JSONDocumentSource[] = []
@@ -294,13 +296,14 @@ function buildAgentState(
   const builtIn = isBuiltinAgentID(id)
   const primarySource = sources.length > 0 ? sources[sources.length - 1]! : null
   const kind: AgentKind = builtIn ? (sources.length > 0 ? "override" : "builtin") : "custom"
+  const effectiveOnly = !builtIn && sources.length === 0 && effective !== undefined
   const multiSource = sources.length > 1
   const markdownOnly = sources.length === 1 && primarySource?.format === "markdown"
   const v1 = jsonSources.some((source) => isV1AgentEntry(source.entry)) || markdownSources.some((source) => source.v1)
   const sourcePath = primarySource?.path ?? null
 
   let target: AgentState["target"] = null
-  if (!multiSource && !markdownOnly && !v1) {
+  if (!multiSource && !markdownOnly && !v1 && !effectiveOnly) {
     if (jsonSources.length === 1) {
       const source = jsonSources[0]!
       target = { path: source.document.path, exists: true, hash: source.document.hash }
@@ -345,7 +348,9 @@ function buildAgentState(
   }
 
   let agentReadOnlyReason: string | null = null
-  if (multiSource) {
+  if (effectiveOnly) {
+    agentReadOnlyReason = NO_GLOBAL_SOURCE_REASON
+  } else if (multiSource) {
     agentReadOnlyReason = "This agent is defined by more than one global source. Consolidate the sources before editing."
   } else if (markdownOnly) {
     agentReadOnlyReason = "This agent is defined by a global Markdown file. Migrate it to JSONC before editing."

@@ -41,6 +41,7 @@ import {
 import {
   buildSnapshot,
   discoverSources,
+  NO_GLOBAL_SOURCE_REASON,
   ownedEntryFromRecord,
   type DiscoveredSources,
   type EffectiveAgentInput,
@@ -415,6 +416,13 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
     }
   }
   if (agent.readOnlyReason !== null) return { status: "read-only", path: input.targetPath, reason: agent.readOnlyReason }
+  if (agent.sources.length === 0) {
+    return {
+      status: "read-only",
+      path: input.targetPath,
+      reason: agent.builtIn ? "No global override exists to reset." : NO_GLOBAL_SOURCE_REASON,
+    }
+  }
   if (agent.target === null) {
     return {
       status: "read-only",
@@ -440,13 +448,6 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
       expectedHash: input.baseHash,
       currentHash: agent.target.hash,
       message: "The configuration changed on disk after this edit session started.",
-    }
-  }
-  if (!agent.multiSource && agent.kind === "builtin") {
-    return {
-      status: "read-only",
-      path: input.targetPath,
-      reason: "No global override exists to reset.",
     }
   }
   if (!(await configurationWritable(input.targetPath, state.helper))) {
