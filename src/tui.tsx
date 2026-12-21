@@ -31,6 +31,7 @@ import {
   removeRule,
   type RuleComposer,
 } from "./tui/permissions.ts"
+import { buildRemoveRequest, buildSaveRequest, type OperationRequest } from "./tui/operation.ts"
 
 type Focus = "list" | "id" | "description" | "model" | "system" | "permissions"
 type View = "main" | "model" | "permissions" | "confirm" | "discard" | "conflict" | "failure"
@@ -41,6 +42,7 @@ export default Plugin.define({
   id: "subagents.manager.tui",
   setup(context) {
     let open = false
+    const [busy, setBusy] = createSignal(false)
     context.keymap.layer(() => ({
       mode: "global",
       priority: 20,
@@ -53,6 +55,7 @@ export default Plugin.define({
           palette: true,
           slash: { name: "subagents" },
           bind: "ctrl+shift+a",
+          enabled: () => !busy(),
           run: () => {
             if (open) {
               context.ui.toast.show({ message: "Subagent Manager is already open.", variant: "info" })
@@ -61,9 +64,10 @@ export default Plugin.define({
             open = true
             context.ui.dialog.set({ size: "xlarge", centered: true })
             context.ui.dialog.show(
-              () => <Manager context={context} />,
+              () => <Manager context={context} busy={busy} setBusy={setBusy} />,
               () => {
                 open = false
+                setBusy(false)
               },
             )
           },
@@ -73,8 +77,10 @@ export default Plugin.define({
   },
 })
 
-function Manager(props: { context: Context }) {
+function Manager(props: { context: Context; busy: () => boolean; setBusy: (value: boolean) => void }) {
   const context = props.context
+  const busy = props.busy
+  const setBusy = props.setBusy
   const rpc = context.client.rpc(SubagentManagerRpc)
   const [snapshot, setSnapshot] = createSignal<ManagerSnapshot | null>(null)
   const [models, setModels] = createSignal<ModelInfoLike[]>([])
@@ -84,7 +90,6 @@ function Manager(props: { context: Context }) {
   const [mode, setMode] = createSignal<"browse" | "edit">("browse")
   const [focus, setFocus] = createSignal<Focus>("list")
   const [view, setView] = createSignal<View>("main")
-  const [busy, setBusy] = createSignal(false)
   const [status, setStatus] = createSignal<string | null>(null)
   const [listIndex, setListIndex] = createSignal(0)
   const [listOffset, setListOffset] = createSignal(0)
@@ -127,6 +132,13 @@ function Manager(props: { context: Context }) {
     return snap ? readOnlyReason(snap, selectedAgent()) : null
   })
   const canSave = createMemo(() => snapshot() !== null && mode() === "edit" && !busy() && readOnly() === null && issues().length === 0)
+  const canRetryFromFailure = createMemo(() => view() === "failure" && canSave())
+  const failureHint = createMemo(() => {
+    const base = "The target was left unchanged or is recoverable from its protected backup."
+    if (canRetryFromFailure()) return `${base} Press Ctrl+S to retry after fixing the cause, or Esc to close this message.`
+    if (busy()) return base
+    return `${base} Press Esc to close this message.`
+  })
   const visibleAgents = createMemo(() => agents().slice(listOffset(), listOffset() + listRows()))
   const visibleRules = createMemo(() => permRules().slice(permOffset(), permOffset() + permissionRows()))
   const modelOptions = createMemo(() => buildModelOptions(models(), modelSearch()))
@@ -293,6 +305,7 @@ function Manager(props: { context: Context }) {
   }
 
   function openConfirm() {
+    if (busy()) return
     const agent = selectedAgent()
     if (!agent || agent.target === null) return
     setConfirmText("")
@@ -305,21 +318,24 @@ function Manager(props: { context: Context }) {
   }
 
   async function performRemove() {
+    if (busy()) return
     const agent = selectedAgent()
-    if (!agent || agent.target === null) return
+    if (!agent) return
     if (confirmText() !== agent.id) {
       setStatus(`Type ${agent.id} exactly to confirm.`)
       return
     }
+    const request = buildRemoveRequest(agent)
+    if (request === null) return
     setBusy(true)
     setStatus("Removing…")
     try {
       const result = await rpc.remove({
-        id: agent.id,
-        targetPath: agent.target.path,
-        baseHash: agent.target.hash,
+        id: request.agentId,
+        targetPath: request.targetPath,
+        baseHash: request.baseHash,
       })
-      handleResult(result)
+      handleResult(result, request)
     } catch (error) {
       setFailureMessage(error instanceof Error ? error.message : String(error))
       setView("failure")
@@ -329,21 +345,24 @@ function Manager(props: { context: Context }) {
   }
 
   async function save() {
+    if (busy()) return
     const snap = snapshot()
     if (!snap || !canSave()) {
       const first = issues()[0]
       if (first) setStatus(first.message)
       return
     }
-    const agent = selectedAgent()
-    const targetPath = agent?.target?.path ?? snap.config.defaultPath
-    const baseHash = agent?.target?.hash ?? snap.config.defaultHash
-    const originalId = agent !== null && agent.sources.length > 0 ? agent.id : null
+    const request = buildSaveRequest({ draft: draft(), agent: selectedAgent(), snapshot: snap })
     setBusy(true)
     setStatus("Saving…")
     try {
-      const result = await rpc.save({ ...draft(), targetPath, baseHash, originalId })
-      handleResult(result)
+      const result = await rpc.save({
+        ...request.profile,
+        originalId: request.originalId,
+        targetPath: request.targetPath,
+        baseHash: request.baseHash,
+      })
+      handleResult(result, request)
     } catch (error) {
       setFailureMessage(error instanceof Error ? error.message : String(error))
       setView("failure")
@@ -352,7 +371,7 @@ function Manager(props: { context: Context }) {
     }
   }
 
-  function handleResult(result: SaveResult) {
+  function handleResult(result: SaveResult, request: OperationRequest) {
     if (result.status === "saved") {
       context.ui.toast.show({
         title: "Subagent Manager",
@@ -361,7 +380,7 @@ function Manager(props: { context: Context }) {
       })
       setStatus(result.warning ?? "Saved.")
       setUnconfirmedID(null)
-      void refresh(result.status === "saved" ? draft().id : null)
+      void refresh(request.agentId)
       setMode("browse")
       setFocus("list")
       setView("main")
@@ -378,14 +397,15 @@ function Manager(props: { context: Context }) {
       return
     }
     if (result.status === "reload-unconfirmed") {
-      setUnconfirmedID(draft().id)
+      setUnconfirmedID(request.agentId)
       setStatus("Saved, reload unconfirmed. Press r to retry reload verification.")
       context.ui.toast.show({
         title: "Subagent Manager",
         message: "Saved, reload unconfirmed. The backup was kept.",
         variant: "warning",
       })
-      void refresh(draft().id)
+      void refresh(request.agentId)
+      setView("main")
       return
     }
     setFailureMessage(`${result.stage}: ${result.message}`)
@@ -393,6 +413,7 @@ function Manager(props: { context: Context }) {
   }
 
   async function recheck() {
+    if (busy()) return
     const id = unconfirmedID()
     if (id === null) return
     setBusy(true)
@@ -440,6 +461,7 @@ function Manager(props: { context: Context }) {
   }
 
   function cancel() {
+    if (busy()) return
     if (view() === "model") {
       setView("main")
       return
@@ -521,6 +543,10 @@ function Manager(props: { context: Context }) {
   }
 
   function onComposerKey(key: KeyEvent) {
+    if (busy()) {
+      key.preventDefault()
+      return
+    }
     if (key.name === "escape") {
       key.preventDefault()
       setPermEditing("list")
@@ -543,6 +569,10 @@ function Manager(props: { context: Context }) {
   }
 
   function onFieldKey(key: KeyEvent) {
+    if (busy()) {
+      key.preventDefault()
+      return
+    }
     if (key.name === "tab") {
       key.preventDefault()
       cycleFocus(key.shift ? -1 : 1)
@@ -550,6 +580,10 @@ function Manager(props: { context: Context }) {
   }
 
   function onModelKey(key: KeyEvent) {
+    if (busy()) {
+      key.preventDefault()
+      return
+    }
     if (key.name === "escape") {
       key.preventDefault()
       setView("main")
@@ -573,6 +607,10 @@ function Manager(props: { context: Context }) {
   }
 
   function onConfirmKey(key: KeyEvent) {
+    if (busy()) {
+      key.preventDefault()
+      return
+    }
     if (key.name === "escape") {
       key.preventDefault()
       setView("main")
@@ -592,7 +630,7 @@ function Manager(props: { context: Context }) {
         id: "subagents.manager.up",
         bind: "up",
         enabled: () =>
-          (view() === "main" && focus() === "list") || (view() === "permissions" && permEditing() === "list"),
+          !busy() && ((view() === "main" && focus() === "list") || (view() === "permissions" && permEditing() === "list")),
         run: () => {
           if (view() === "permissions") movePermissionSelection(-1)
           else moveList(-1)
@@ -602,7 +640,7 @@ function Manager(props: { context: Context }) {
         id: "subagents.manager.down",
         bind: "down",
         enabled: () =>
-          (view() === "main" && focus() === "list") || (view() === "permissions" && permEditing() === "list"),
+          !busy() && ((view() === "main" && focus() === "list") || (view() === "permissions" && permEditing() === "list")),
         run: () => {
           if (view() === "permissions") movePermissionSelection(1)
           else moveList(1)
@@ -612,9 +650,10 @@ function Manager(props: { context: Context }) {
         id: "subagents.manager.enter",
         bind: "return",
         enabled: () =>
-          (view() === "main" && focus() === "list") ||
-          (view() === "permissions" && permEditing() === "list") ||
-          view() === "discard",
+          !busy() &&
+          ((view() === "main" && focus() === "list") ||
+            (view() === "permissions" && permEditing() === "list") ||
+            view() === "discard"),
         run: () => {
           if (view() === "discard") {
             discardDraft()
@@ -638,37 +677,40 @@ function Manager(props: { context: Context }) {
         id: "subagents.manager.escape",
         bind: "escape",
         enabled: () =>
-          view() !== "model" && view() !== "confirm" && !(view() === "permissions" && permEditing() === "compose"),
+          !busy() &&
+          view() !== "model" &&
+          view() !== "confirm" &&
+          !(view() === "permissions" && permEditing() === "compose"),
         run: cancel,
       },
       {
         id: "subagents.manager.tab",
         bind: "tab",
-        enabled: () => view() === "main" && mode() === "edit" && !isTextFocus(),
+        enabled: () => !busy() && view() === "main" && mode() === "edit" && !isTextFocus(),
         run: () => cycleFocus(1),
       },
       {
         id: "subagents.manager.shift-tab",
         bind: "shift+tab",
-        enabled: () => view() === "main" && mode() === "edit" && !isTextFocus(),
+        enabled: () => !busy() && view() === "main" && mode() === "edit" && !isTextFocus(),
         run: () => cycleFocus(-1),
       },
       {
         id: "subagents.manager.model",
         bind: "m",
-        enabled: () => view() === "main" && mode() === "edit" && !isTextFocus(),
+        enabled: () => !busy() && view() === "main" && mode() === "edit" && !isTextFocus(),
         run: openModelPicker,
       },
       {
         id: "subagents.manager.permissions",
         bind: "p",
-        enabled: () => view() === "main" && mode() === "edit" && !isTextFocus(),
+        enabled: () => !busy() && view() === "main" && mode() === "edit" && !isTextFocus(),
         run: openPermissionEditor,
       },
       {
         id: "subagents.manager.save",
         bind: "ctrl+s",
-        enabled: () => view() === "main" && mode() === "edit" && !busy(),
+        enabled: () => (view() === "main" && mode() === "edit" && !busy()) || canRetryFromFailure(),
         run: () => void save(),
       },
       {
@@ -680,31 +722,31 @@ function Manager(props: { context: Context }) {
       {
         id: "subagents.manager.add-rule",
         bind: "a",
-        enabled: () => view() === "permissions" && permEditing() === "list",
+        enabled: () => !busy() && view() === "permissions" && permEditing() === "list",
         run: () => startComposer(),
       },
       {
         id: "subagents.manager.remove-rule",
         bind: "x",
-        enabled: () => view() === "permissions" && permEditing() === "list",
+        enabled: () => !busy() && view() === "permissions" && permEditing() === "list",
         run: removeSelectedRule,
       },
       {
         id: "subagents.manager.rule-up",
         bind: "shift+up",
-        enabled: () => view() === "permissions" && permEditing() === "list",
+        enabled: () => !busy() && view() === "permissions" && permEditing() === "list",
         run: () => moveSelectedRule(-1),
       },
       {
         id: "subagents.manager.rule-down",
         bind: "shift+down",
-        enabled: () => view() === "permissions" && permEditing() === "list",
+        enabled: () => !busy() && view() === "permissions" && permEditing() === "list",
         run: () => moveSelectedRule(1),
       },
       {
         id: "subagents.manager.reload",
         bind: "r",
-        enabled: () => view() === "conflict" || unconfirmedID() !== null,
+        enabled: () => !busy() && (view() === "conflict" || unconfirmedID() !== null),
         run: () => {
           if (view() === "conflict") reloadAfterConflict()
           else void recheck()
@@ -739,7 +781,10 @@ function Manager(props: { context: Context }) {
                   <box
                     flexDirection="column"
                     backgroundColor={agent.id === selectedID() ? colors.selected : undefined}
-                    onMouseDown={() => selectAt(agents().indexOf(agent))}
+                    onMouseDown={() => {
+                      if (busy() || mode() !== "browse") return
+                      selectAt(agents().indexOf(agent))
+                    }}
                   >
                     <text fg={colors.text} wrapMode="none">
                       {agent.id} [{agent.kind}]{agent.readOnlyReason ? " RO" : ""}
@@ -794,6 +839,7 @@ function Manager(props: { context: Context }) {
 
   function StatusBar() {
     const hints = createMemo(() => {
+      if (busy()) return "Please wait…"
       if (view() === "model") return "Type to filter · ↑↓ select · Enter choose · Esc close"
       if (view() === "permissions") {
         return permEditing() === "compose"
@@ -803,7 +849,7 @@ function Manager(props: { context: Context }) {
       if (view() === "confirm") return "Type the agent ID, then Enter · Esc cancel"
       if (view() === "discard") return "Enter discard draft · Esc keep editing"
       if (view() === "conflict") return "r reload and discard draft · Esc keep draft"
-      if (view() === "failure") return "Esc close message · Ctrl+S retry save"
+      if (view() === "failure") return canRetryFromFailure() ? "Esc close message · Ctrl+S retry save" : "Esc close message"
       if (focus() === "list") return narrow() ? "↑↓ · Enter · n · Esc" : "↑↓ move · Enter open · n new · Esc close"
       return narrow() ? "Tab · ^S save · Esc" : "Tab next · m model · p permissions · Ctrl+S save · Esc cancel"
     })
@@ -843,12 +889,16 @@ function Manager(props: { context: Context }) {
             >
               <input
                 value={draft().id}
-                focused
+                focused={!busy()}
                 maxLength={64}
                 placeholder="lower-case-kebab-case"
-                onInput={(value) => setDraft({ ...draft(), id: value })}
+                onInput={(value) => {
+                  if (!busy()) setDraft({ ...draft(), id: value })
+                }}
                 onKeyDown={onFieldKey}
-                onSubmit={() => setFocus("description")}
+                onSubmit={() => {
+                  if (!busy()) setFocus("description")
+                }}
                 backgroundColor={colors.input}
                 focusedBackgroundColor={colors.selected}
               />
@@ -865,11 +915,15 @@ function Manager(props: { context: Context }) {
             >
               <input
                 value={draft().description}
-                focused
+                focused={!busy()}
                 placeholder="What this subagent does"
-                onInput={(value) => setDraft({ ...draft(), description: value })}
+                onInput={(value) => {
+                  if (!busy()) setDraft({ ...draft(), description: value })
+                }}
                 onKeyDown={onFieldKey}
-                onSubmit={() => setFocus("model")}
+                onSubmit={() => {
+                  if (!busy()) setFocus("model")
+                }}
                 backgroundColor={colors.input}
                 focusedBackgroundColor={colors.selected}
               />
@@ -885,7 +939,7 @@ function Manager(props: { context: Context }) {
               gap={1}
               backgroundColor={focus() === "model" && mode() === "edit" ? colors.selected : undefined}
               onMouseDown={() => {
-                if (mode() === "edit") setFocus("model")
+                if (!busy() && mode() === "edit") setFocus("model")
               }}
             >
               <text fg={colors.text}>{modelLabel(draft().model, models())}</text>
@@ -915,10 +969,12 @@ function Manager(props: { context: Context }) {
                   systemRef = element
                 }}
                 initialValue={draft().system}
-                focused
+                focused={!busy()}
                 height={6}
                 placeholder="Optional system instructions"
-                onContentChange={() => setDraft({ ...draft(), system: systemRef?.plainText ?? "" })}
+                onContentChange={() => {
+                  if (!busy()) setDraft({ ...draft(), system: systemRef?.plainText ?? "" })
+                }}
                 onKeyDown={onFieldKey}
                 backgroundColor={colors.input}
                 focusedBackgroundColor={colors.selected}
@@ -932,7 +988,7 @@ function Manager(props: { context: Context }) {
               gap={1}
               backgroundColor={focus() === "permissions" && mode() === "edit" ? colors.selected : undefined}
               onMouseDown={() => {
-                if (mode() === "edit") setFocus("permissions")
+                if (!busy() && mode() === "edit") setFocus("permissions")
               }}
             >
               <text fg={colors.text}>{permissionSummary(draft().permissions)}</text>
@@ -954,16 +1010,26 @@ function Manager(props: { context: Context }) {
               <text
                 fg={canSave() ? colors.success : colors.faint}
                 onMouseDown={() => {
-                  if (canSave()) void save()
+                  if (!busy() && canSave()) void save()
                 }}
               >
                 [Save Ctrl+S]
               </text>
-              <text fg={colors.muted} onMouseDown={cancel}>
+              <text
+                fg={colors.muted}
+                onMouseDown={() => {
+                  if (!busy()) cancel()
+                }}
+              >
                 [Cancel Esc]
               </text>
               <Show when={selectedAgent() !== null && selectedAgent()!.target !== null && selectedAgent()!.readOnlyReason === null}>
-                <text fg={colors.error} onMouseDown={openConfirm}>
+                <text
+                  fg={colors.error}
+                  onMouseDown={() => {
+                    if (!busy()) openConfirm()
+                  }}
+                >
                   [{confirmKind() === "reset" ? "Reset override" : "Delete"} Ctrl+D]
                 </text>
               </Show>
@@ -1012,9 +1078,10 @@ function Manager(props: { context: Context }) {
           <text fg={colors.text}>Choose model</text>
           <input
             value={modelSearch()}
-            focused
+            focused={!busy()}
             placeholder="Search models"
             onInput={(value) => {
+              if (busy()) return
               setModelSearch(value)
               setModelIndex(0)
             }}
@@ -1029,7 +1096,9 @@ function Manager(props: { context: Context }) {
                 <box
                   flexDirection="column"
                   backgroundColor={absolute() === modelIndex() ? colors.selected : undefined}
-                  onMouseDown={() => chooseModel(option.value)}
+                  onMouseDown={() => {
+                    if (!busy()) chooseModel(option.value)
+                  }}
                 >
                   <text fg={colors.text} wrapMode="none">
                     {option.title}
@@ -1057,7 +1126,9 @@ function Manager(props: { context: Context }) {
                     <box
                       flexDirection="column"
                       backgroundColor={absolute() === permIndex() ? colors.selected : undefined}
-                      onMouseDown={() => setPermIndex(absolute())}
+                      onMouseDown={() => {
+                        if (!busy()) setPermIndex(absolute())
+                      }}
                     >
                       <text fg={colors.text} wrapMode="none">
                         {absolute() + 1}. {rule.effect} {rule.action} {truncate(rule.resource, narrow() ? 28 : 48)}
@@ -1074,27 +1145,33 @@ function Manager(props: { context: Context }) {
                   <text fg={colors.muted}>{permComposeIndex() === null ? "New rule" : "Edit rule"}</text>
                   <input
                     value={permComposer().action}
-                    focused={permComposeField() === "action"}
+                    focused={permComposeField() === "action" && !busy()}
                     placeholder="action, e.g. edit, shell, subagent, *"
-                    onInput={(value) => setPermComposer({ ...permComposer(), action: value })}
+                    onInput={(value) => {
+                      if (!busy()) setPermComposer({ ...permComposer(), action: value })
+                    }}
                     onKeyDown={onComposerKey}
                     backgroundColor={colors.input}
                     focusedBackgroundColor={colors.selected}
                   />
                   <input
                     value={permComposer().resource}
-                    focused={permComposeField() === "resource"}
+                    focused={permComposeField() === "resource" && !busy()}
                     placeholder="resource, e.g. * or /path/**"
-                    onInput={(value) => setPermComposer({ ...permComposer(), resource: value })}
+                    onInput={(value) => {
+                      if (!busy()) setPermComposer({ ...permComposer(), resource: value })
+                    }}
                     onKeyDown={onComposerKey}
                     backgroundColor={colors.input}
                     focusedBackgroundColor={colors.selected}
                   />
                   <input
                     value={permComposer().effect}
-                    focused={permComposeField() === "effect"}
+                    focused={permComposeField() === "effect" && !busy()}
                     placeholder="allow | ask | deny"
-                    onInput={(value) => setPermComposer({ ...permComposer(), effect: value as PermissionEffect })}
+                    onInput={(value) => {
+                      if (!busy()) setPermComposer({ ...permComposer(), effect: value as PermissionEffect })
+                    }}
                     onKeyDown={onComposerKey}
                     backgroundColor={colors.input}
                     focusedBackgroundColor={colors.selected}
@@ -1129,9 +1206,11 @@ function Manager(props: { context: Context }) {
           </text>
           <input
             value={confirmText()}
-            focused
+            focused={!busy()}
             placeholder={selectedAgent()?.id ?? ""}
-            onInput={setConfirmText}
+            onInput={(value) => {
+              if (!busy()) setConfirmText(value)
+            }}
             onKeyDown={onConfirmKey}
             backgroundColor={colors.input}
             focusedBackgroundColor={colors.selected}
@@ -1162,7 +1241,7 @@ function Manager(props: { context: Context }) {
             {failureMessage()}
           </text>
           <text fg={colors.muted} wrapMode="word">
-            The target was left unchanged or is recoverable from its protected backup. Press Ctrl+S to retry after fixing the cause, or Esc to close this message.
+            {failureHint()}
           </text>
         </Show>
       </box>
