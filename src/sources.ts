@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises"
 import path from "node:path"
 import { FileReadError, readFileWithRetry } from "./file-read.ts"
-import { sha256Bytes } from "./hash.ts"
+import { sha256Text } from "./hash.ts"
 import {
   formatModelRef,
   isBuiltinAgentID,
@@ -95,7 +95,7 @@ export async function discoverSources(configDir: string): Promise<DiscoveredSour
       path: documentPath,
       format: path.extname(documentPath) === ".jsonc" ? "jsonc" : "json",
       text,
-      hash: sha256Bytes(Buffer.from(text, "utf8")),
+      hash: sha256Text(text),
       document: parsed.value,
       parseError,
       agents,
