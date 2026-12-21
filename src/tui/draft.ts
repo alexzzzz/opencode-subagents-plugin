@@ -87,6 +87,11 @@ export function readOnlyReason(snapshot: SnapshotOutput, agent: AgentState | nul
   return null
 }
 
+export function readOnlyBannerPath(snapshot: SnapshotOutput, agent: AgentState | null): string | null {
+  if (agent === null) return snapshot.config.defaultPath
+  return agent.target?.path ?? agent.sourcePath ?? null
+}
+
 export function localIssues(
   draft: Draft,
   agent: AgentState | null,

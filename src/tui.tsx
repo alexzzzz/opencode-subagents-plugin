@@ -14,6 +14,7 @@ import {
   issueFor,
   localIssues,
   orderedSources,
+  readOnlyBannerPath,
   readOnlyReason,
   reloadShortcutEnabled,
   saveConfirmation,
@@ -37,6 +38,7 @@ import { buildRemoveRequest, buildSaveRequest, type OperationRequest } from "./t
 import {
   beginOperation,
   failureHint as failureHintFor,
+  failurePath,
   failureSaveRetryEnabled,
   failureTitle,
   loadRetryOnClose,
@@ -143,6 +145,10 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     const snap = snapshot()
     return snap ? readOnlyReason(snap, selectedAgent()) : null
   })
+  const readOnlyPath = createMemo(() => {
+    const snap = snapshot()
+    return snap ? readOnlyBannerPath(snap, selectedAgent()) : null
+  })
   const pendingConfirmation = createMemo(() => saveConfirmation(draft(), selectedAgent()))
   const displayedSources = createMemo(() => {
     const agent = selectedAgent()
@@ -216,11 +222,6 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   function newAgent() {
     const snap = snapshot()
     if (!snap) return
-    const reason = readOnlyReason(snap, null)
-    if (reason !== null) {
-      setStatus(reason)
-      return
-    }
     const next = { ...emptyDraft(), id: defaultDraftID(snap) }
     setSelectedID(null)
     setDraft(next)
@@ -435,7 +436,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       return
     }
     if (result.status === "read-only") {
-      setFailure(recordFailure(request.kind, result.reason, result.path ?? request.targetPath))
+      setFailure(recordFailure(request.kind, result.reason, failurePath(result.path, request.targetPath)))
       setView("failure")
       return
     }
@@ -451,7 +452,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       setView("main")
       return
     }
-    setFailure(recordFailure(request.kind, `${result.stage}: ${result.message}`, result.path ?? request.targetPath))
+    setFailure(recordFailure(request.kind, `${result.stage}: ${result.message}`, failurePath(result.path, request.targetPath)))
     setView("failure")
   }
 
@@ -479,13 +480,13 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
         setStatus(result.message)
         context.ui.toast.show({ title: "Subagent Manager", message: result.message, variant: "warning" })
       } else if (result.status === "conflict") {
-        setFailure(recordFailure(kind, result.message, result.path ?? descriptor.path))
+        setFailure(recordFailure(kind, result.message, failurePath(result.path, descriptor.path)))
         setView("failure")
       } else if (result.status === "read-only") {
-        setFailure(recordFailure(kind, result.reason, result.path ?? descriptor.path))
+        setFailure(recordFailure(kind, result.reason, failurePath(result.path, descriptor.path)))
         setView("failure")
       } else {
-        setFailure(recordFailure(kind, `${result.stage}: ${result.message}`, result.path ?? descriptor.path))
+        setFailure(recordFailure(kind, `${result.stage}: ${result.message}`, failurePath(result.path, descriptor.path)))
         setView("failure")
       }
     } catch (error) {
@@ -598,15 +599,19 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   function reloadAfterConflict() {
     setConflictMessage(null)
     setView("main")
-    setStatus("Draft discarded; loaded the current configuration.")
     void refresh(selectedID()).then(() => {
+      if (view() === "failure") return
       const agent = selectedAgent()
       if (agent) {
         setDraft(draftFromAgent(agent))
         setBaseline(draftFromAgent(agent))
+      } else {
+        setDraft(emptyDraft())
+        setBaseline(emptyDraft())
       }
       setMode("browse")
       setFocus("list")
+      setStatus("Draft discarded; loaded the current configuration.")
     })
   }
 
@@ -986,9 +991,18 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     return (
       <box flexDirection="column" flexGrow={1} gap={1}>
         <Show when={readonly !== null && (mode() === "edit" || agent !== null)}>
-          <text fg={colors.warning} wrapMode="word">
-            Read-only: {readonly}
-          </text>
+          <box flexDirection="column" gap={0}>
+            <text fg={colors.warning} wrapMode="word">
+              Read-only: {readonly}
+            </text>
+            <Show when={readOnlyPath()}>
+              {(path: () => string) => (
+                <text fg={colors.muted} wrapMode="word">
+                  Path: {path()}
+                </text>
+              )}
+            </Show>
+          </box>
         </Show>
         <Show when={displayedSources().length > 0}>
           <Field label="Sources (precedence order, lowest to highest)">
@@ -1402,6 +1416,13 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
           <text fg={colors.text} wrapMode="word">
             {failure()?.message ?? ""}
           </text>
+          <Show when={failure()?.targetPath}>
+            {(path: () => string) => (
+              <text fg={colors.muted} wrapMode="word">
+                Target: {path()}
+              </text>
+            )}
+          </Show>
           <text fg={colors.muted} wrapMode="word">
             {failureHint()}
           </text>

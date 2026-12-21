@@ -7,6 +7,7 @@ import {
   issueFor,
   localIssues,
   orderedSources,
+  readOnlyBannerPath,
   readOnlyReason,
   reloadShortcutEnabled,
   saveConfirmation,
@@ -193,6 +194,29 @@ describe("profile read-only reason", () => {
     expect(readOnlyReason(snapshot({ readOnlyReason: "parse error" }), agent({ readOnlyReason: "Multi-source." }))).toBe(
       "Multi-source.",
     )
+  })
+})
+
+describe("read-only banner path selection", () => {
+  test("uses the selected agent's global target path", () => {
+    const selected = agent({ target: { path: "C:/config/opencode.json", exists: true, hash: "hash-1" } })
+    expect(readOnlyBannerPath(snapshot(), selected)).toBe("C:/config/opencode.json")
+  })
+
+  test("uses the source path for a read-only agent with no global target", () => {
+    const sourceOnly = agent({
+      target: null,
+      sourcePath: "C:/config/agents/reviewer.md",
+      sources: [{ path: "C:/config/agents/reviewer.md", format: "markdown", precedence: 0, id: "reviewer" }],
+      markdownOnly: true,
+      editable: false,
+      readOnlyReason: "This agent is defined by a global Markdown file. Migrate it to JSONC before editing.",
+    })
+    expect(readOnlyBannerPath(snapshot(), sourceOnly)).toBe("C:/config/agents/reviewer.md")
+  })
+
+  test("uses the default global JSONC target path for a new profile", () => {
+    expect(readOnlyBannerPath(snapshot(), null)).toBe("C:/config/opencode.jsonc")
   })
 })
 
