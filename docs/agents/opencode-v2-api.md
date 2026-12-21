@@ -18,6 +18,7 @@ Shapes this repository depends on, checked against the installed 2.4.1 packages.
 Promise client methods such as `ctx.agent.list()`, `ctx.agent.get()`, and `ctx.plugin.list()` return `{ location, data }`. Read `.data`; a bare array is not the return value.
 
 - `ctx.agent.get({ agentID })`, `ctx.agent.reload()`.
+- `AgentInfo` from `ctx.agent.list()` / `ctx.agent.get()` has no source path field, so effective-only project or system agents expose no configuration file path to the plugin.
 - The `agent.transform` editor and the TUI collections `context.data.location.*` return bare arrays.
 - `ctx.options` is a loose `Record<string, any>`; `configDir` is read as `ctx.options.configDir`.
 - `ctx.app` is `{ name, version, channel }`.

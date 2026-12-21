@@ -89,7 +89,12 @@ export function readOnlyReason(snapshot: SnapshotOutput, agent: AgentState | nul
 
 export function readOnlyBannerPath(snapshot: SnapshotOutput, agent: AgentState | null): string | null {
   if (agent === null) return snapshot.config.defaultPath
-  return agent.target?.path ?? agent.sourcePath ?? null
+  const path = agent.target?.path ?? agent.sourcePath ?? null
+  if (path !== null) return path
+  // The host agent list exposes no source path for effective-only agents, so
+  // name the source kind instead of omitting the banner's path line.
+  if (agent.sources.length === 0 && agent.effective !== null) return "project or system configuration (no global source)"
+  return null
 }
 
 export function localIssues(

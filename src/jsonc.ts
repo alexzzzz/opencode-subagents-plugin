@@ -123,50 +123,14 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
     text = applyModify(text, ["agents", input.profile.id], entry, formatting)
     change = { kind: "create", targetKey: input.profile.id }
   } else if (renaming) {
-    const entry = existing.entry
-    text = applyModify(text, ["agents", existing.key, "description"], input.profile.description, formatting)
-    if (Object.hasOwn(entry, "system") || input.profile.system !== "") {
-      text = applyModify(text, ["agents", existing.key, "system"], input.profile.system, formatting)
-    }
-    text = setOrRemoveEntryField(
-      text,
-      existing.key,
-      "model",
-      input.profile.model === null ? undefined : input.profile.model,
-      formatting,
-    )
-    text = setOrRemoveEntryField(
-      text,
-      existing.key,
-      "permissions",
-      input.profile.permissions.length === 0 ? undefined : input.profile.permissions,
-      formatting,
-    )
+    text = applyEntryFields(text, existing, input.profile, formatting)
     text = applyModify(text, ["agents", existing.key, "mode"], targetMode, formatting)
     // Rename the key token in source instead of rebuilding the entry from a
     // plain object, so comments and layout inside the entry survive.
     text = renameAgentKeyByRange(text, existing.key, input.profile.id)
     change = { kind: "rename", oldKey: existing.key, newKey: input.profile.id, referencePaths }
   } else {
-    const entry = existing.entry
-    text = applyModify(text, ["agents", existing.key, "description"], input.profile.description, formatting)
-    if (Object.hasOwn(entry, "system") || input.profile.system !== "") {
-      text = applyModify(text, ["agents", existing.key, "system"], input.profile.system, formatting)
-    }
-    text = setOrRemoveEntryField(
-      text,
-      existing.key,
-      "model",
-      input.profile.model === null ? undefined : input.profile.model,
-      formatting,
-    )
-    text = setOrRemoveEntryField(
-      text,
-      existing.key,
-      "permissions",
-      input.profile.permissions.length === 0 ? undefined : input.profile.permissions,
-      formatting,
-    )
+    text = applyEntryFields(text, existing, input.profile, formatting)
     change = { kind: "edit", targetKey: existing.key }
   }
 
@@ -229,6 +193,32 @@ export function applyAgentRemove(input: ApplyAgentRemoveInput): ApplyAgentRemove
   }
   const changedPaths = assertOnlyIntendedAgentChanges(before, after.value, { kind: "remove", oldKey: existing.key })
   return { text: joinBom(text, bom), before, after: after.value, changedPaths }
+}
+
+function applyEntryFields(
+  text: string,
+  existing: { key: string; entry: Record<string, unknown> },
+  profile: AgentProfile,
+  formatting: FormattingOptions,
+): string {
+  let next = applyModify(text, ["agents", existing.key, "description"], profile.description, formatting)
+  if (Object.hasOwn(existing.entry, "system") || profile.system !== "") {
+    next = applyModify(next, ["agents", existing.key, "system"], profile.system, formatting)
+  }
+  next = setOrRemoveEntryField(
+    next,
+    existing.key,
+    "model",
+    profile.model === null ? undefined : profile.model,
+    formatting,
+  )
+  return setOrRemoveEntryField(
+    next,
+    existing.key,
+    "permissions",
+    profile.permissions.length === 0 ? undefined : profile.permissions,
+    formatting,
+  )
 }
 
 function setOrRemoveEntryField(
