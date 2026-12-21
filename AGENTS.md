@@ -1,3 +1,10 @@
+## Publishing
+
+The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`. Run
+`bun run publish:registry` to publish it: `scripts/publish-registry.mjs` bumps the patch
+version when the current one is already published, runs `npm run check`, packs the
+tarball and uploads it over SSH to the registry host.
+
 ## Local references
 
 Plugin, TUI, and RPC shapes live in `docs/agents/opencode-v2-api.md`.
