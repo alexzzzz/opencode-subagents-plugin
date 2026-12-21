@@ -2,8 +2,8 @@ import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { formatModelRef, ownedAgentID, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
-import { FileReadError } from "./file-read.ts"
-import { sha256File } from "./hash.ts"
+import { FileReadError, readFileWithRetry, type FileReadOptions } from "./file-read.ts"
+import { sha256Bytes } from "./hash.ts"
 import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native.ts"
 import {
   defaultJSONCPath,
@@ -62,6 +62,7 @@ type ModelCatalogEntry = {
 export type ServerPluginDependencies = {
   loadNative?: () => Promise<LoadedNative>
   reloadTiming?: ReloadWaitOptions
+  fileReadOptions?: FileReadOptions
 }
 
 export function createServerPlugin(dependencies: ServerPluginDependencies = {}) {
@@ -77,6 +78,7 @@ export function createServerPlugin(dependencies: ServerPluginDependencies = {}) 
         native: native.status,
         helper: native.helper,
         reloadTiming: dependencies.reloadTiming ?? {},
+        fileReadOptions: dependencies.fileReadOptions ?? {},
         pendingRechecks: new Map<string, RecheckDescriptor>(),
       }
 
@@ -101,6 +103,7 @@ type ManagerState = {
   native: NativeStatus
   helper: NativeHelper | null
   reloadTiming: ReloadWaitOptions
+  fileReadOptions: FileReadOptions
   pendingRechecks: Map<string, RecheckDescriptor>
 }
 
@@ -415,7 +418,6 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
       recoveryRequired: false,
     }
   }
-  if (agent.readOnlyReason !== null) return { status: "read-only", path: input.targetPath, reason: agent.readOnlyReason }
   if (agent.sources.length === 0) {
     return {
       status: "read-only",
@@ -423,6 +425,7 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
       reason: agent.builtIn ? "No global override exists to reset." : NO_GLOBAL_SOURCE_REASON,
     }
   }
+  if (agent.readOnlyReason !== null) return { status: "read-only", path: input.targetPath, reason: agent.readOnlyReason }
   if (agent.target === null) {
     return {
       status: "read-only",
@@ -541,7 +544,7 @@ async function prepareEdit(
     if (input.targetPath !== defaultPath) {
       return validationFailure(input.targetPath, "A new profile must be written to the default global JSONC document.")
     }
-    const currentHash = await hashIfExists(defaultPath)
+    const currentHash = await hashIfExists(defaultPath, state.fileReadOptions)
     if (currentHash !== input.baseHash) {
       return {
         status: "not-ready",
@@ -674,10 +677,11 @@ function mapPersistFailure(result: Exclude<Awaited<ReturnType<typeof persistProf
   }
 }
 
-async function hashIfExists(targetPath: string): Promise<string | null> {
-  try {
-    return await sha256File(targetPath)
-  } catch {
-    return null
+async function hashIfExists(targetPath: string, options: FileReadOptions): Promise<string | null> {
+  const result = await readFileWithRetry(targetPath, options)
+  if (!result.ok) {
+    if (result.notFound) return null
+    throw new FileReadError(result.message)
   }
+  return sha256Bytes(result.bytes)
 }
