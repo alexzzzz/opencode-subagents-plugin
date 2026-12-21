@@ -44,6 +44,7 @@ export const AgentStateSchema = z.object({
   description: z.string(),
   model: z.string().nullable(),
   system: z.string(),
+  inheritedSystem: z.string().nullable(),
   permissions: z.array(PermissionRuleSchema),
   kind: z.enum(["builtin", "override", "custom"]),
   builtIn: z.boolean(),

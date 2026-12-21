@@ -125,10 +125,14 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
     const entry = existing.entry
     const changes: Array<[JsonPath, unknown]> = [
       [["agents", existing.key, "description"], input.profile.description],
-      [["agents", existing.key, "system"], input.profile.system],
+    ]
+    if (Object.hasOwn(entry, "system") || input.profile.system !== "") {
+      changes.push([["agents", existing.key, "system"], input.profile.system])
+    }
+    changes.push(
       [["agents", existing.key, "model"], input.profile.model === null ? undefined : input.profile.model],
       [["agents", existing.key, "permissions"], input.profile.permissions.length === 0 ? undefined : input.profile.permissions],
-    ]
+    )
     for (const [path, value] of changes) {
       text = applyModify(text, path, value, formatting)
     }
@@ -193,8 +197,8 @@ function buildNewEntry(profile: AgentProfile, mode: "subagent" | "primary"): Rec
   const entry: Record<string, unknown> = {
     description: profile.description,
     mode,
-    system: profile.system,
   }
+  if (profile.system !== "") entry.system = profile.system
   if (profile.model !== null) entry.model = profile.model
   if (profile.permissions.length > 0) entry.permissions = profile.permissions
   return entry
@@ -202,7 +206,7 @@ function buildNewEntry(profile: AgentProfile, mode: "subagent" | "primary"): Rec
 
 function applyProfileToEntry(entry: Record<string, unknown>, profile: AgentProfile): void {
   entry.description = profile.description
-  entry.system = profile.system
+  if (profile.system !== "" || Object.hasOwn(entry, "system")) entry.system = profile.system
   if (profile.model === null) delete entry.model
   else entry.model = profile.model
   if (profile.permissions.length === 0) delete entry.permissions

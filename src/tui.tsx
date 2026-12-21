@@ -125,7 +125,9 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     const snap = snapshot()
     return snap ? readOnlyReason(snap, selectedAgent()) : null
   })
-  const canSave = createMemo(() => snapshot() !== null && mode() === "edit" && !busy() && readOnly() === null && issues().length === 0)
+  const canSave = createMemo(
+    () => snapshot() !== null && mode() === "edit" && !busy() && readOnly() === null && issues().length === 0 && dirty(),
+  )
   const canRetryFromFailure = createMemo(() => view() === "failure" && canSave())
   const failureHint = createMemo(() => {
     const base = "The target was left unchanged or is recoverable from its protected backup."
@@ -704,7 +706,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       {
         id: "subagents.manager.save",
         bind: "ctrl+s",
-        enabled: () => (view() === "main" && mode() === "edit" && !busy()) || canRetryFromFailure(),
+        enabled: () => (view() === "main" && canSave()) || canRetryFromFailure(),
         run: () => void save(),
       },
       {
@@ -973,6 +975,13 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
                 backgroundColor={colors.input}
                 focusedBackgroundColor={colors.selected}
               />
+            </Show>
+            <Show when={draft().system === "" && selectedAgent()?.inheritedSystem}>
+              {(hint: () => string) => (
+                <text fg={colors.faint} wrapMode="word">
+                  Inherited prompt: {hint()}
+                </text>
+              )}
             </Show>
           </Field>
 

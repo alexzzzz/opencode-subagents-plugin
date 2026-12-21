@@ -304,12 +304,14 @@ function buildAgentState(
 
   let description = ""
   let system = ""
+  let inheritedSystem: string | null = null
   let model: string | null = null
   let permissions: PermissionRule[] = []
 
   if (topEntry) {
     description = typeof topEntry.description === "string" ? topEntry.description : (effectiveDescription ?? "")
     system = typeof topEntry.system === "string" ? topEntry.system : ""
+    inheritedSystem = Object.hasOwn(topEntry, "system") ? null : effectiveSystem
     model = normalizeModelValue(topEntry.model)
     permissions = normalizePermissionRules(topEntry.permissions)
   } else if (markdownTop) {
@@ -319,7 +321,7 @@ function buildAgentState(
     permissions = [...effectivePermissions]
   } else if (effective) {
     description = effectiveDescription ?? ""
-    system = effectiveSystem ?? ""
+    inheritedSystem = effectiveSystem
     model = builtIn ? null : effectiveModel
     permissions = []
   } else if (builtIn) {
@@ -345,6 +347,7 @@ function buildAgentState(
     description: profile.description,
     model: profile.model,
     system: profile.system,
+    inheritedSystem,
     permissions: profile.permissions,
     kind,
     builtIn,
