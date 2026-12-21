@@ -1,8 +1,31 @@
-import { validateProfile, type ValidationIssue } from "../identity.ts"
-import type { AgentState, SnapshotOutput } from "../rpc.ts"
+import { isBuiltinAgentID, validateProfile, type ValidationIssue } from "../identity.ts"
+import type { AgentState, SnapshotOutput, SourceRef } from "../rpc.ts"
 import type { AgentProfile, PermissionRule } from "../types.ts"
 
 export type Draft = AgentProfile
+
+export type SaveConfirmation = Readonly<{
+  builtInTarget: boolean
+  rename: boolean
+}>
+
+export function saveConfirmation(draft: Draft, agent: AgentState | null): SaveConfirmation | null {
+  const originalId = agent !== null && agent.sources.length > 0 ? agent.id : null
+  const rename = originalId !== null && draft.id !== originalId
+  const builtInTarget = (originalId === null || rename) && isBuiltinAgentID(draft.id)
+  if (!builtInTarget && !rename) return null
+  return Object.freeze({ builtInTarget, rename })
+}
+
+export type OrderedSource = Readonly<{
+  path: string
+  highest: boolean
+}>
+
+export function orderedSources(sources: readonly SourceRef[]): OrderedSource[] {
+  const ordered = [...sources].sort((left, right) => left.precedence - right.precedence)
+  return ordered.map((source, index) => Object.freeze({ path: source.path, highest: index === ordered.length - 1 }))
+}
 
 export function emptyDraft(): Draft {
   return { id: "", description: "", model: null, system: "", permissions: [] }
