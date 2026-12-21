@@ -1,4 +1,4 @@
-import { readFile, rename, stat, unlink } from "node:fs/promises"
+import { readFile, stat, unlink } from "node:fs/promises"
 import path from "node:path"
 import { backupPathFor, cleanupStaleTemps, pruneBackups, temporaryPathFor } from "./backups.ts"
 import { sha256Bytes } from "./hash.ts"
@@ -242,21 +242,22 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
         reason: "The native ReplaceFileW helper is unavailable.",
       }
     }
-    temporaryPath = temporaryPathFor(input.targetPath, random())
-    const written = options.native.writeTemporary(temporaryPath, bytes)
-    if (!written.ok) {
-      await removeIfExists(temporaryPath)
-      temporaryPath = null
-      return failed(input.targetPath, "temporary", `Protected temporary file creation failed with Win32 error ${written.win32Error}.`, written.win32Error, null, false)
+    // Publish the missing target directly with the native helper's exclusive,
+    // protected creation (CREATE_NEW plus a protected DACL). The helper removes
+    // only the output it created when its write or flush fails.
+    const created = options.native.writeTemporary(input.targetPath, bytes)
+    if (!created.ok) {
+      const appeared = await readAfterFailedCreate(input.targetPath)
+      if (appeared.exists) return conflictResult(input.targetPath, null, appeared.hash)
+      return failed(
+        input.targetPath,
+        "publish",
+        `Exclusive protected creation of the new configuration failed with Win32 error ${created.win32Error}.`,
+        created.win32Error,
+        null,
+        false,
+      )
     }
-    try {
-      await rename(temporaryPath, input.targetPath)
-    } catch (error) {
-      await removeIfExists(temporaryPath)
-      temporaryPath = null
-      return failed(input.targetPath, "publish", `Publishing the new configuration failed: ${errorMessage(error)}`, null, null, false)
-    }
-    temporaryPath = null
     const after = await readCurrent(input.targetPath)
     if (!after.exists || after.hash !== newHash) {
       return failed(input.targetPath, "verify", "The new configuration hash does not match the written content.", null, null, true)
@@ -284,6 +285,15 @@ async function readCurrent(targetPath: string): Promise<CurrentFile> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false, text: "", hash: null }
     throw error
+  }
+}
+
+async function readAfterFailedCreate(targetPath: string): Promise<{ exists: boolean; hash: string | null }> {
+  try {
+    const current = await readCurrent(targetPath)
+    return { exists: current.exists, hash: current.hash }
+  } catch {
+    return { exists: await targetExists(targetPath), hash: null }
   }
 }
 

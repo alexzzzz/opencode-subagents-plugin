@@ -60,7 +60,8 @@ describe("server orchestration snapshot", () => {
 
 describe("server save orchestration", () => {
   test("creates a new profile in the default JSONC document and confirms the reload", async () => {
-    const f = await fixture()
+    const native = createFakeNativeHelper()
+    const f = await fixture({ nativeHelper: native })
     const result = await f.handlers.save({
       id: "writer",
       originalId: null,
@@ -75,6 +76,8 @@ describe("server save orchestration", () => {
     expect(result.status).toBe("saved")
     if (result.status !== "saved") return
     expect(result.path).toBe(f.jsoncPath)
+    expect(native.writeAttempts).toBe(1)
+    expect(native.lastTemporary).toBe(f.jsoncPath)
     expect(result.created).toBe(true)
     expect(result.backupPath).toBeNull()
     expect(result.masked).toBe(false)
@@ -653,6 +656,63 @@ describe("server remove orchestration", () => {
 })
 
 describe("server persistence failure mapping", () => {
+  test("returns conflict when an external file appears before exclusive creation", async () => {
+    const external = JSON.stringify({ external: true })
+    const native = createFakeNativeHelper({
+      onWrite: (target) => writeFileSync(target, external, "utf8"),
+    })
+    const f = await fixture({ nativeHelper: native })
+    const result = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: null,
+    })
+
+    expect(result).toEqual({
+      status: "conflict",
+      path: f.defaultPath,
+      expectedHash: null,
+      currentHash: sha256Text(external),
+      message: "The configuration changed on disk after this edit session started.",
+    })
+    expect(native.writeAttempts).toBe(1)
+    expect(readFileSync(f.jsoncPath, "utf8")).toBe(external)
+    expect(f.host.reloadCalls).toBe(0)
+    expect(await listBackups(f.jsoncPath)).toEqual([])
+  })
+
+  test("maps a failed exclusive creation of a new configuration", async () => {
+    const native = createFakeNativeHelper({ writeError: 5 })
+    const f = await fixture({ nativeHelper: native })
+    const result = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: null,
+    })
+
+    expect(result).toEqual({
+      status: "failed",
+      path: f.defaultPath,
+      stage: "publish",
+      message: "Exclusive protected creation of the new configuration failed with Win32 error 5.",
+      win32Error: 5,
+      backupPath: null,
+      recoveryRequired: false,
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.reloadCalls).toBe(0)
+  })
+
   test("maps an external edit during replacement to a conflict", async () => {
     const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
     const native = createFakeNativeHelper({

@@ -26,10 +26,10 @@ Restart OpenCode, open the command palette, and run the Subagent Manager command
 
 - Lists built-in and custom agents with their kind, model, rule count, and read-only state.
 - Edits the ID, description, model, system prompt, and ordered permission rules.
-- Creates a new `opencode.jsonc` when no global JSON or JSONC source exists.
+- Creates a new `opencode.jsonc` when no global JSON or JSONC source exists, using the native helper's exclusive protected creation so a target that appears first is a conflict and keeps its content untouched.
 - Resets a built-in override, or deletes a custom entry after typing its ID.
 - Shows a read-only effective preview that is explicitly an approximation.
-- Saves through a same-directory temporary file and `ReplaceFileW`, keeps the last three backups, and verifies content hashes, the DACL, and the host reload.
+- Publishes an existing file through a same-directory temporary file and `ReplaceFileW`, keeps the last three backups, and verifies content hashes, the DACL, and the host reload. New files are created exclusively with a protected DACL, written and flushed, verified by hash, and never published with a plain filesystem rename.
 
 ## Read-only cases
 
@@ -44,7 +44,7 @@ The reason and the target path are shown in the dialog.
 
 ## Native helper
 
-`native/replace-file.win32-x64.node` is an unsigned private build from `native/replace_file.cc`. Its SHA-256 is recorded in `native/replace-file.win32-x64.sha256` and verified at load time. The addon exposes only `writeTemporary`, `replaceFile`, and `sameDacl`; it calls `ReplaceFileW` with `dwReplaceFlags = 0` and returns exact Win32 error codes.
+`native/replace-file.win32-x64.node` is an unsigned private build from `native/replace_file.cc`. Its SHA-256 is recorded in `native/replace-file.win32-x64.sha256` and verified at load time. The addon exposes only `writeTemporary`, `replaceFile`, and `sameDacl`. `writeTemporary` creates a file exclusively with a protected DACL, writes and flushes the content, and removes only its own failed output; the plugin uses it directly to create a missing configuration target and for the same-directory temporary file of an existing target. `replaceFile` calls `ReplaceFileW` with `dwReplaceFlags = 0`. Every operation returns exact Win32 error codes, and the plugin never publishes a configuration with a plain filesystem rename.
 
 Rebuild it with `bun run build:native`. The build needs Visual Studio C++ tools, Python, and `node-gyp`.
 
