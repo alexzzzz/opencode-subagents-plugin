@@ -8,7 +8,7 @@
 
 **Multi-source agent**: An agent ID defined by more than one configuration source. Scalar fields follow source precedence, while permission rules append across sources.
 
-**Subagent profile**: A globally stored agent definition whose mode is `subagent`. It carries an agent ID, description, optional system prompt, model selection, and ordered permission rules.
+**Subagent profile**: A globally stored agent definition managed by the plugin. It carries an agent ID, description, optional system prompt, model selection, and ordered permission rules. Its mode is derived from the target ID: `build` and `plan` overrides use `primary`, while `general`, `explore`, and custom IDs use `subagent`. In-place edits of the same ID keep the stored mode.
 
 **Built-in override**: A configuration entry whose agent ID matches a bundled agent. It changes that agent through the normal merge rules rather than creating a second agent.
 

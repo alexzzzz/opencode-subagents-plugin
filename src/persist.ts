@@ -1,5 +1,4 @@
-import { readFile, rename, stat, unlink } from "node:fs/promises"
-import path from "node:path"
+import { readFile, unlink } from "node:fs/promises"
 import { backupPathFor, cleanupStaleTemps, pruneBackups, temporaryPathFor } from "./backups.ts"
 import { sha256Bytes } from "./hash.ts"
 import { applyAgentEdit, applyAgentRemove } from "./jsonc.ts"
@@ -11,6 +10,7 @@ import {
   WIN32_ERROR,
   type NativeHelper,
 } from "./native.ts"
+import { exists } from "./paths.ts"
 import type { AgentProfile } from "./types.ts"
 
 export type PersistInput = {
@@ -18,7 +18,6 @@ export type PersistInput = {
   baseHash: string | null
   profile: AgentProfile
   originalId: string | null
-  createMode: "subagent" | "primary"
   updateReferences?: boolean
 }
 
@@ -30,6 +29,8 @@ export type PersistOptions = {
   lockTimeoutMs?: number
   staleLockMs?: number
   keepBackups?: number
+  /** Called once only when a committed change is about to be written. */
+  onBeforeWrite?: () => void
 }
 
 export type PersistResult =
@@ -81,7 +82,6 @@ export async function persistProfile(input: PersistInput, options: PersistOption
           text,
           profile: input.profile,
           originalId: input.originalId,
-          createMode: input.createMode,
           updateReferences: input.updateReferences,
         }).text,
     },
@@ -110,6 +110,27 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
   const now = options.now ?? (() => new Date())
   const random = options.random ?? (() => crypto.randomUUID().replaceAll("-", "").slice(0, 16))
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+
+  const preflight = await readCurrent(input.targetPath)
+  const preflightConflict = checkBaseHash(input, preflight)
+  if (preflightConflict) return preflightConflict
+  let preflightEdited: string
+  try {
+    preflightEdited = input.edit(preflight.text)
+  } catch (error) {
+    return failed(input.targetPath, "edit", errorMessage(error), null, null, false)
+  }
+  if (preflightEdited === preflight.text) {
+    return {
+      status: "committed",
+      path: input.targetPath,
+      hash: preflight.hash!,
+      backupPath: null,
+      created: false,
+      changed: false,
+    }
+  }
+
   const lockPath = lockPathFor(input.targetPath)
   let lock: Awaited<ReturnType<typeof acquireLock>>
   try {
@@ -156,17 +177,18 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
       }
     }
 
+    if (options.native === null) {
+      return {
+        status: "read-only",
+        path: input.targetPath,
+        reason: "The native ReplaceFileW helper is unavailable.",
+      }
+    }
+    options.onBeforeWrite?.()
     const bytes = Buffer.from(editedText, "utf8")
     const newHash = sha256Bytes(bytes)
 
     if (current.exists) {
-      if (options.native === null) {
-        return {
-          status: "read-only",
-          path: input.targetPath,
-          reason: "The native ReplaceFileW helper is unavailable.",
-        }
-      }
       temporaryPath = temporaryPathFor(input.targetPath, random())
       const written = options.native.writeTemporary(temporaryPath, bytes)
       if (!written.ok) {
@@ -235,30 +257,27 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
       }
     }
 
-    if (options.native === null) {
-      return {
-        status: "read-only",
-        path: input.targetPath,
-        reason: "The native ReplaceFileW helper is unavailable.",
-      }
+    // Publish the missing target directly with the native helper's exclusive,
+    // protected creation (CREATE_NEW plus a protected DACL). The helper removes
+    // only the output it created when its write or flush fails.
+    const created = options.native.writeTemporary(input.targetPath, bytes)
+    if (!created.ok) {
+      const appeared = await readAfterFailedCreate(input.targetPath)
+      if (appeared.exists) return conflictResult(input.targetPath, null, appeared.hash)
+      return failed(
+        input.targetPath,
+        "publish",
+        `Exclusive protected creation of the new configuration failed with Win32 error ${created.win32Error}.`,
+        created.win32Error,
+        null,
+        false,
+      )
     }
-    temporaryPath = temporaryPathFor(input.targetPath, random())
-    const written = options.native.writeTemporary(temporaryPath, bytes)
-    if (!written.ok) {
-      await removeIfExists(temporaryPath)
-      temporaryPath = null
-      return failed(input.targetPath, "temporary", `Protected temporary file creation failed with Win32 error ${written.win32Error}.`, written.win32Error, null, false)
-    }
-    try {
-      await rename(temporaryPath, input.targetPath)
-    } catch (error) {
-      await removeIfExists(temporaryPath)
-      temporaryPath = null
-      return failed(input.targetPath, "publish", `Publishing the new configuration failed: ${errorMessage(error)}`, null, null, false)
-    }
-    temporaryPath = null
     const after = await readCurrent(input.targetPath)
     if (!after.exists || after.hash !== newHash) {
+      // Creation succeeded above on a path that did not exist, so this file is
+      // this attempt's failed output; remove it and leave unrelated files alone.
+      await removeIfExists(input.targetPath)
       return failed(input.targetPath, "verify", "The new configuration hash does not match the written content.", null, null, true)
     }
     return {
@@ -284,6 +303,15 @@ async function readCurrent(targetPath: string): Promise<CurrentFile> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false, text: "", hash: null }
     throw error
+  }
+}
+
+async function readAfterFailedCreate(targetPath: string): Promise<{ exists: boolean; hash: string | null }> {
+  try {
+    const current = await readCurrent(targetPath)
+    return { exists: current.exists, hash: current.hash }
+  } catch {
+    return { exists: await exists(targetPath), hash: null }
   }
 }
 
@@ -451,17 +479,4 @@ async function removeIfExists(pathname: string): Promise<void> {
       // The caller reports the primary failure; cleanup is best effort.
     }
   }
-}
-
-export async function targetExists(targetPath: string): Promise<boolean> {
-  try {
-    await stat(targetPath)
-    return true
-  } catch {
-    return false
-  }
-}
-
-export function targetDirectory(targetPath: string): string {
-  return path.dirname(targetPath)
 }

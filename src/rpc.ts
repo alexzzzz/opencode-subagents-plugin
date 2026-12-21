@@ -25,6 +25,47 @@ export const EffectiveAgentSchema = z.object({
   permissions: z.array(PermissionRuleSchema),
 })
 
+export const OwnedAgentEntrySchema = z.object({
+  description: z.string(),
+  model: z.string().nullable(),
+  system: z.string().nullable(),
+  permissions: z.array(PermissionRuleSchema),
+})
+
+export const PreWriteStateSchema = z.object({
+  effective: EffectiveAgentSchema.nullable(),
+  owned: OwnedAgentEntrySchema.nullable(),
+})
+
+const recheckDescriptorFields = {
+  agentId: z.string().min(1),
+  before: PreWriteStateSchema,
+  path: z.string().min(1),
+  hash: z.string().min(1),
+  backupPath: z.string().nullable(),
+}
+
+export const RecheckDescriptorSchema = z.discriminatedUnion("kind", [
+  z.object({
+    ...recheckDescriptorFields,
+    kind: z.literal("save"),
+    saved: OwnedAgentEntrySchema,
+    removed: z.literal(false),
+  }),
+  z.object({
+    ...recheckDescriptorFields,
+    kind: z.literal("remove"),
+    saved: z.null(),
+    removed: z.literal(true),
+  }),
+  z.object({
+    ...recheckDescriptorFields,
+    kind: z.literal("reset"),
+    saved: z.null(),
+    removed: z.literal(true),
+  }),
+])
+
 export const SourceRefSchema = z.object({
   path: z.string(),
   format: z.enum(["json", "jsonc", "markdown"]),
@@ -43,6 +84,7 @@ export const AgentStateSchema = z.object({
   description: z.string(),
   model: z.string().nullable(),
   system: z.string(),
+  inheritedSystem: z.string().nullable(),
   permissions: z.array(PermissionRuleSchema),
   kind: z.enum(["builtin", "override", "custom"]),
   builtIn: z.boolean(),
@@ -97,6 +139,8 @@ export const RemoveProfileInputSchema = z.object({
   baseHash: z.string().nullable(),
 })
 
+export const RecheckInputSchema = z.object({ descriptor: RecheckDescriptorSchema })
+
 const SavedResultSchema = z.object({
   status: z.literal("saved"),
   path: z.string(),
@@ -138,6 +182,7 @@ const ReloadUnconfirmedResultSchema = z.object({
   hash: z.string(),
   backupPath: z.string().nullable(),
   message: z.string(),
+  recheck: RecheckDescriptorSchema,
 })
 
 export const SaveResultSchema = z.discriminatedUnion("status", [
@@ -164,7 +209,7 @@ export const SubagentManagerRpc = Rpc.define({
       output: SaveResultSchema,
     },
     recheck: {
-      input: z.object({ id: z.string() }),
+      input: RecheckInputSchema,
       output: SaveResultSchema,
     },
   },
@@ -172,5 +217,19 @@ export const SubagentManagerRpc = Rpc.define({
 })
 
 export type SnapshotOutput = z.infer<typeof SnapshotSchema>
+export type AgentState = z.infer<typeof AgentStateSchema>
+export type SourceRef = z.infer<typeof SourceRefSchema>
+export type TargetState = z.infer<typeof TargetStateSchema>
+export type AgentKind = AgentState["kind"]
+export type NativeStatus = SnapshotOutput["native"]
 export type SaveInput = z.infer<typeof SaveProfileInputSchema>
 export type RemoveInput = z.infer<typeof RemoveProfileInputSchema>
+export type RecheckInput = z.infer<typeof RecheckInputSchema>
+export type RecheckDescriptor = z.infer<typeof RecheckDescriptorSchema>
+export type SavedResult = z.infer<typeof SavedResultSchema>
+export type ConflictResult = z.infer<typeof ConflictResultSchema>
+export type ReadOnlyResult = z.infer<typeof ReadOnlyResultSchema>
+export type FailedResult = z.infer<typeof FailedResultSchema>
+export type ReloadUnconfirmedResult = z.infer<typeof ReloadUnconfirmedResultSchema>
+export type SaveResult = z.infer<typeof SaveResultSchema>
+export type RecheckOutput = SaveResult

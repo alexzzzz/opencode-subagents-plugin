@@ -2,26 +2,21 @@ import { readdir, readFile } from "node:fs/promises"
 import path from "node:path"
 import { sha256Bytes } from "./hash.ts"
 import {
-  builtinMode,
+  formatModelRef,
   isBuiltinAgentID,
   isHiddenBuiltinAgentID,
   VISIBLE_BUILTIN_IDS,
-  type BuiltinAgentID,
 } from "./identity.ts"
 import { isPlainObject, parseJsonc } from "./jsonc.ts"
-import { defaultJSONCPath, exists, isWritable, jsonDocumentPaths } from "./paths.ts"
+import { defaultJSONCPath, exists, jsonDocumentPaths } from "./paths.ts"
 import type {
   AgentKind,
-  AgentProfile,
   AgentState,
-  EffectiveAgent,
-  ManagerSnapshot,
   NativeStatus,
-  PermissionEffect,
-  PermissionRule,
-  SourceFormat,
+  SnapshotOutput,
   SourceRef,
-} from "./types.ts"
+} from "./rpc.ts"
+import type { AgentProfile, OwnedAgentEntry, PermissionEffect, PermissionRule } from "./types.ts"
 
 export type JSONDocumentSource = {
   type: "json"
@@ -70,9 +65,12 @@ export type BuildSnapshotInput = {
   serverVersion: string
   native: NativeStatus
   writable: boolean
+  /** Per-target writability probe; defaults to `writable` for every target. */
+  targetWritable?: (targetPath: string) => boolean
 }
 
 const V1_AGENT_KEYS = ["prompt", "disable", "permission", "tools", "temperature", "top_p", "maxSteps", "variant"]
+const WRITABILITY_REASON = "The server configuration is not writable by the server process."
 
 export async function discoverSources(configDir: string): Promise<DiscoveredSources> {
   const documents: JSONDocumentSource[] = []
@@ -188,19 +186,29 @@ export function normalizePermissionRules(value: unknown): PermissionRule[] {
 function normalizeModelValue(value: unknown): string | null {
   if (typeof value === "string" && value.trim() !== "") return value
   if (isPlainObject(value) && typeof value.providerID === "string" && typeof value.model === "string") {
-    const variant = typeof value.variant === "string" && value.variant !== "" ? `#${value.variant}` : ""
-    return `${value.providerID}/${value.model}${variant}`
+    const variant = typeof value.variant === "string" && value.variant !== "" ? value.variant : undefined
+    return formatModelRef({ providerID: value.providerID, modelID: value.model, variant })
   }
   return null
 }
 
-export function buildSnapshot(input: BuildSnapshotInput): ManagerSnapshot {
+export function ownedEntryFromRecord(entry: Record<string, unknown>): OwnedAgentEntry {
+  return {
+    description: typeof entry.description === "string" ? entry.description : "",
+    model: normalizeModelValue(entry.model),
+    system: Object.hasOwn(entry, "system") ? (typeof entry.system === "string" ? entry.system : "") : null,
+    permissions: normalizePermissionRules(entry.permissions),
+  }
+}
+
+export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {
   const effectiveByID = new Map<string, EffectiveAgentInput>()
   for (const agent of input.effective) effectiveByID.set(agent.id.toLowerCase(), agent)
 
-  const documentsByPath = new Map(input.documents.map((document) => [document.path, document]))
   const defaultPath = defaultJSONCPath(input.configDir)
-  const defaultDocument = documentsByPath.get(defaultPath) ?? null
+  const defaultDocument = input.documents.find((document) => document.path === defaultPath) ?? null
+  const targetWritable = input.targetWritable ?? (() => input.writable)
+  const defaultWritable = targetWritable(defaultPath)
 
   const globalReadOnlyReason =
     input.platform !== "win32" || input.arch !== "x64"
@@ -209,8 +217,9 @@ export function buildSnapshot(input: BuildSnapshotInput): ManagerSnapshot {
         ? null
         : `The native ReplaceFileW helper is unavailable: ${input.native.error ?? "unknown error"}`
   const documentError = input.documents.find((document) => document.parseError !== null)?.parseError ?? null
-  const writableReason = input.writable ? null : "The server configuration is not writable by the server process."
-  const baseReadOnlyReason = globalReadOnlyReason ?? documentError ?? writableReason
+  const writableReason = defaultWritable ? null : WRITABILITY_REASON
+  const baseReadOnlyReason = globalReadOnlyReason ?? documentError
+  const configReadOnlyReason = baseReadOnlyReason ?? writableReason
 
   const ids = new Set<string>()
   for (const id of VISIBLE_BUILTIN_IDS) ids.add(id)
@@ -228,7 +237,7 @@ export function buildSnapshot(input: BuildSnapshotInput): ManagerSnapshot {
     if (isHiddenBuiltinAgentID(id)) continue
     const effective = effectiveByID.get(id)
     if (effective?.hidden && !isBuiltinAgentID(id)) continue
-    const state = buildAgentState(id, input, documentsByPath, defaultDocument, defaultPath, effective, baseReadOnlyReason)
+    const state = buildAgentState(id, input, defaultDocument, defaultPath, effective, baseReadOnlyReason, targetWritable)
     if (state !== null) agents.push(state)
   }
 
@@ -246,8 +255,8 @@ export function buildSnapshot(input: BuildSnapshotInput): ManagerSnapshot {
       primaryPath: input.primaryPath,
       defaultPath,
       defaultHash: defaultDocument?.hash ?? null,
-      writable: input.writable,
-      readOnlyReason: baseReadOnlyReason,
+      writable: defaultWritable,
+      readOnlyReason: configReadOnlyReason,
     },
     native: input.native,
     agents,
@@ -258,11 +267,11 @@ export function buildSnapshot(input: BuildSnapshotInput): ManagerSnapshot {
 function buildAgentState(
   id: string,
   input: BuildSnapshotInput,
-  documentsByPath: Map<string, JSONDocumentSource>,
   defaultDocument: JSONDocumentSource | null,
   defaultPath: string,
   effective: EffectiveAgentInput | undefined,
   baseReadOnlyReason: string | null,
+  targetWritable: (targetPath: string) => boolean,
 ): AgentState | null {
   const jsonSources: Array<{ document: JSONDocumentSource; key: string; entry: Record<string, unknown> }> = []
   for (const document of input.documents) {
@@ -308,12 +317,14 @@ function buildAgentState(
 
   let description = ""
   let system = ""
+  let inheritedSystem: string | null = null
   let model: string | null = null
   let permissions: PermissionRule[] = []
 
   if (topEntry) {
     description = typeof topEntry.description === "string" ? topEntry.description : (effectiveDescription ?? "")
     system = typeof topEntry.system === "string" ? topEntry.system : ""
+    inheritedSystem = Object.hasOwn(topEntry, "system") ? null : effectiveSystem
     model = normalizeModelValue(topEntry.model)
     permissions = normalizePermissionRules(topEntry.permissions)
   } else if (markdownTop) {
@@ -323,7 +334,7 @@ function buildAgentState(
     permissions = [...effectivePermissions]
   } else if (effective) {
     description = effectiveDescription ?? ""
-    system = effectiveSystem ?? ""
+    inheritedSystem = effectiveSystem
     model = builtIn ? null : effectiveModel
     permissions = []
   } else if (builtIn) {
@@ -341,7 +352,8 @@ function buildAgentState(
     agentReadOnlyReason = "Primary agents are outside the subagent manager."
   }
 
-  const readOnlyReason = baseReadOnlyReason ?? agentReadOnlyReason
+  const targetWritableReason = target !== null && !targetWritable(target.path) ? WRITABILITY_REASON : null
+  const readOnlyReason = baseReadOnlyReason ?? targetWritableReason ?? agentReadOnlyReason
   const profile: AgentProfile = { id, description, model, system, permissions }
 
   return {
@@ -349,6 +361,7 @@ function buildAgentState(
     description: profile.description,
     model: profile.model,
     system: profile.system,
+    inheritedSystem,
     permissions: profile.permissions,
     kind,
     builtIn,
@@ -373,9 +386,3 @@ function buildAgentState(
       : null,
   }
 }
-
-export function builtinKindFor(id: string): "primary" | "subagent" {
-  return builtinMode(id)
-}
-
-export type BuiltinID = BuiltinAgentID

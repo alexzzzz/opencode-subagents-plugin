@@ -32,6 +32,11 @@ export function normalizeAgentID(id: string): string {
   return id.trim().toLowerCase()
 }
 
+/** Returns the agent ID only when a global source currently owns its entry. */
+export function ownedAgentID(agent: { id: string; sources: readonly unknown[] } | null): string | null {
+  return agent !== null && agent.sources.length > 0 ? agent.id : null
+}
+
 export function isValidNewAgentID(id: string): boolean {
   return id.length <= MAX_AGENT_ID_LENGTH && AGENT_ID_PATTERN.test(id)
 }
@@ -61,9 +66,7 @@ export function validateProfile(profile: AgentProfile, options: ValidateProfileO
     issues.push({ field: "id", message: "Agent ID is required." })
   } else if (id !== id.trim()) {
     issues.push({ field: "id", message: "Agent ID must not start or end with whitespace." })
-  } else if (originalId !== null && id === originalId) {
-    // An existing non-conforming ID stays editable while it is unchanged.
-  } else if (!isValidNewAgentID(id)) {
+  } else if (!isExistingAgentIDEditable(id, originalId)) {
     issues.push({
       field: "id",
       message: "Use lower-case kebab-case: a letter first, then letters, digits, or hyphens, at most 64 characters.",

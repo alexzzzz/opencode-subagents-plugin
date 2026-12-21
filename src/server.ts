@@ -1,35 +1,51 @@
 import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { builtinMode, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
+import { formatModelRef, ownedAgentID, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
 import { sha256File } from "./hash.ts"
-import { loadNativeHelper, type NativeHelper } from "./native.ts"
+import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native.ts"
 import {
   defaultJSONCPath,
   exists,
-  isWritable,
+  isDirectoryWritable,
+  isFileWritable,
   jsonDocumentPaths,
   resolveGlobalConfigDir,
 } from "./paths.ts"
-import { persistProfile, persistRemove } from "./persist.ts"
-import { verifyReload, verifyRemoval, watchReload, type ReloadContext } from "./reload.ts"
-import { SubagentManagerRpc } from "./rpc.ts"
+import { persistProfile, persistRemove, type PersistOptions, type PersistResult } from "./persist.ts"
+import {
+  verifyReload,
+  verifyRemoval,
+  watchReload,
+  type PreWriteState,
+  type ReloadContext,
+  type ReloadWaitOptions,
+  type ReloadWatch,
+  type VerifyReloadResult,
+  type VerifyRemovalKind,
+} from "./reload.ts"
+import {
+  SubagentManagerRpc,
+  RecheckInputSchema,
+  type AgentState,
+  type NativeStatus,
+  type RecheckDescriptor,
+  type RecheckInput,
+  type RecheckOutput,
+  type RemoveInput,
+  type SaveInput,
+  type SaveResult,
+  type SnapshotOutput,
+} from "./rpc.ts"
 import {
   buildSnapshot,
   discoverSources,
+  ownedEntryFromRecord,
+  type DiscoveredSources,
   type EffectiveAgentInput,
   type JSONDocumentSource,
-  type MarkdownSource,
 } from "./sources.ts"
-import type {
-  AgentProfile,
-  AgentState,
-  EffectiveAgent,
-  ManagerSnapshot,
-  NativeStatus,
-  PermissionRule,
-  SaveResult,
-} from "./types.ts"
+import type { AgentProfile, EffectiveAgent, OwnedAgentEntry, PermissionRule } from "./types.ts"
 
 type ServerContext = Parameters<NonNullable<Parameters<typeof Plugin.define>[0]["setup"]>>[0]
 
@@ -41,67 +57,102 @@ type ModelCatalogEntry = {
   variants?: readonly { id: string }[]
 }
 
-export default Plugin.define({
-  id: "subagents.manager",
-  async setup(ctx) {
-    const configDir = resolveGlobalConfigDir({
-      configDir: typeof ctx.options.configDir === "string" ? ctx.options.configDir : undefined,
-    })
-    const native = await loadNativeHelper()
-    const state = {
-      configDir,
-      native: native.status,
-      helper: native.helper,
-    }
+export type ServerPluginDependencies = {
+  loadNative?: () => Promise<LoadedNative>
+  reloadTiming?: ReloadWaitOptions
+}
 
-    const registration = await ctx.rpc.register(SubagentManagerRpc, {
-      snapshot: async () => buildSnapshotFor(ctx, state),
-      save: async (input) => saveProfile(ctx, state, input),
-      remove: async (input) => removeProfile(ctx, state, input),
-      recheck: async (input) => recheckReload(ctx, state, input.id),
-    })
+export function createServerPlugin(dependencies: ServerPluginDependencies = {}) {
+  return Plugin.define({
+    id: "subagents.manager",
+    async setup(ctx) {
+      const configDir = resolveGlobalConfigDir({
+        configDir: typeof ctx.options.configDir === "string" ? ctx.options.configDir : undefined,
+      })
+      const native = await (dependencies.loadNative ?? loadNativeHelper)()
+      const state = {
+        configDir,
+        native: native.status,
+        helper: native.helper,
+        reloadTiming: dependencies.reloadTiming ?? {},
+      }
 
-    return async () => {
-      await registration.dispose()
-    }
-  },
-})
+      const registration = await ctx.rpc.register(SubagentManagerRpc, {
+        snapshot: async (): Promise<SnapshotOutput> => buildSnapshotFor(ctx, state),
+        save: async (input: SaveInput): Promise<SaveResult> => saveProfile(ctx, state, input),
+        remove: async (input: RemoveInput): Promise<SaveResult> => removeProfile(ctx, state, input),
+        recheck: async (input: RecheckInput): Promise<RecheckOutput> => recheckReload(ctx, state, input),
+      })
+
+      return async () => {
+        await registration.dispose()
+      }
+    },
+  })
+}
+
+export default createServerPlugin()
 
 type ManagerState = {
   configDir: string
   native: NativeStatus
   helper: NativeHelper | null
+  reloadTiming: ReloadWaitOptions
 }
 
-async function buildSnapshotFor(ctx: ServerContext, state: ManagerState): Promise<ManagerSnapshot> {
+async function buildSnapshotFor(ctx: ServerContext, state: ManagerState): Promise<SnapshotOutput> {
+  return (await buildSnapshotWithSourcesFor(ctx, state)).snapshot
+}
+
+async function buildSnapshotWithSourcesFor(
+  ctx: ServerContext,
+  state: ManagerState,
+): Promise<{ snapshot: SnapshotOutput; sources: DiscoveredSources }> {
   const sources = await discoverSources(state.configDir)
   const primaryPath = await resolvePrimaryPath(state.configDir)
-  const writable = await configurationWritable(state.configDir, primaryPath)
+  const defaultPath = defaultJSONCPath(state.configDir)
+  const targetPaths = new Set<string>([defaultPath, primaryPath, ...sources.documents.map((document) => document.path)])
+  const writableByPath = new Map<string, boolean>()
+  for (const targetPath of targetPaths) {
+    writableByPath.set(targetPath, await configurationWritable(targetPath, state.helper))
+  }
+  const writable = writableByPath.get(defaultPath) ?? false
   const agents = (await ctx.agent.list()).data
   const effective: EffectiveAgentInput[] = agents.map((agent) => ({
     id: agent.id,
     description: agent.description ?? null,
-    model: agent.model
-      ? `${agent.model.providerID}/${agent.model.id}${agent.model.variant ? `#${agent.model.variant}` : ""}`
-      : null,
+    model: agent.model ? formatModelRef({ providerID: agent.model.providerID, modelID: agent.model.id, variant: agent.model.variant }) : null,
     system: agent.system ?? null,
     mode: agent.mode,
     hidden: agent.hidden,
     permissions: agent.permissions as PermissionRule[],
   }))
 
-  return buildSnapshot({
-    configDir: state.configDir,
-    primaryPath,
-    documents: sources.documents,
-    markdown: sources.markdown,
-    effective,
-    platform: process.platform,
-    arch: process.arch,
-    serverVersion: ctx.app.version,
-    native: state.native,
-    writable,
-  })
+  return {
+    sources,
+    snapshot: buildSnapshot({
+      configDir: state.configDir,
+      primaryPath,
+      documents: sources.documents,
+      markdown: sources.markdown,
+      effective,
+      platform: process.platform,
+      arch: process.arch,
+      serverVersion: ctx.app.version,
+      native: state.native,
+      writable,
+      targetWritable: (targetPath) => writableByPath.get(targetPath) ?? false,
+    }),
+  }
+}
+
+function preWriteOwnedEntry(documents: readonly JSONDocumentSource[], id: string): OwnedAgentEntry | null {
+  let entry: Record<string, unknown> | null = null
+  for (const document of documents) {
+    const found = document.agents.get(id.toLowerCase())
+    if (found) entry = found.entry
+  }
+  return entry === null ? null : ownedEntryFromRecord(entry)
 }
 
 async function resolvePrimaryPath(configDir: string): Promise<string> {
@@ -111,22 +162,14 @@ async function resolvePrimaryPath(configDir: string): Promise<string> {
   return defaultJSONCPath(configDir)
 }
 
-async function configurationWritable(configDir: string, primaryPath: string): Promise<boolean> {
-  if (await exists(primaryPath)) return isWritable(primaryPath)
-  if (await exists(configDir)) return isWritable(configDir)
-  return isWritable(path.dirname(configDir))
+async function configurationWritable(targetPath: string, native: NativeHelper | null): Promise<boolean> {
+  if (await exists(targetPath)) return isFileWritable(targetPath)
+  const directory = path.dirname(targetPath)
+  if (await exists(directory)) return isDirectoryWritable(directory, native)
+  return isDirectoryWritable(path.dirname(directory), native)
 }
 
-async function saveProfile(ctx: ServerContext, state: ManagerState, input: {
-  id: string
-  originalId: string | null
-  description: string
-  model: string | null
-  system: string
-  permissions: PermissionRule[]
-  targetPath: string
-  baseHash: string | null
-}): Promise<SaveResult> {
+async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveInput): Promise<SaveResult> {
   const profile: AgentProfile = {
     id: input.id,
     description: input.description,
@@ -142,114 +185,204 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: {
   })
   if (prepared.status !== "ready") return prepared.result
 
-  const watch = watchReload(ctx as unknown as ReloadContext)
-  const persisted = await persistProfile(
-    {
-      targetPath: prepared.targetPath,
-      baseHash: prepared.baseHash,
-      profile,
-      originalId: prepared.persistOriginalId,
-      createMode: prepared.createMode,
-      updateReferences:
-        prepared.persistOriginalId !== null && prepared.persistOriginalId.toLowerCase() !== input.id.toLowerCase(),
-    },
-    { native: state.helper },
-  )
+  const reloadContext = ctx as unknown as ReloadContext
+  const ownsSystem = (prepared.before.owned?.system ?? null) !== null || profile.system !== ""
+  const saved: OwnedAgentEntry = {
+    description: profile.description,
+    model: profile.model,
+    system: ownsSystem ? profile.system : null,
+    permissions: profile.permissions,
+  }
+  return runPersistTransaction(state, reloadContext, {
+    kind: "save",
+    unchangedEffective: prepared.agent?.effective ?? null,
+    persist: (options) =>
+      persistProfile(
+        {
+          targetPath: prepared.targetPath,
+          baseHash: prepared.baseHash,
+          profile,
+          originalId: prepared.persistOriginalId,
+          updateReferences:
+            prepared.persistOriginalId !== null && prepared.persistOriginalId.toLowerCase() !== input.id.toLowerCase(),
+        },
+        options,
+      ),
+    verify: ({ context, watch }) =>
+      verifyReload({
+        context,
+        id: profile.id,
+        saved,
+        before: prepared.before,
+        watch,
+        ...state.reloadTiming,
+      }),
+    recheck: (persisted) => ({
+      kind: "save",
+      agentId: profile.id,
+      saved,
+      before: prepared.before,
+      path: persisted.path,
+      hash: persisted.hash,
+      backupPath: persisted.backupPath,
+      removed: false,
+    }),
+  })
+}
 
-  if (persisted.status !== "committed") return mapPersistFailure(persisted)
-  if (!persisted.changed) {
+type TransactionContext = {
+  context: ReloadContext
+  watch: ReloadWatch | undefined
+}
+
+type CommittedPersist = Extract<PersistResult, { status: "committed" }>
+
+type PersistTransaction = {
+  kind: RecheckDescriptor["kind"]
+  unchangedEffective: EffectiveAgent | null
+  persist(options: Pick<PersistOptions, "native" | "onBeforeWrite">): Promise<PersistResult>
+  verify(input: TransactionContext): Promise<VerifyReloadResult>
+  recheck(persisted: CommittedPersist): RecheckDescriptor
+}
+
+async function runPersistTransaction(
+  state: ManagerState,
+  reloadContext: ReloadContext,
+  transaction: PersistTransaction,
+): Promise<SaveResult> {
+  const watchHolder: { current: ReloadWatch | null } = { current: null }
+  try {
+    const persisted = await transaction.persist({
+      native: state.helper,
+      onBeforeWrite: () => {
+        watchHolder.current = watchReload(reloadContext)
+      },
+    })
+    if (persisted.status !== "committed") return mapPersistFailure(persisted)
+    if (!persisted.changed) {
+      return {
+        status: "saved",
+        path: persisted.path,
+        hash: persisted.hash,
+        backupPath: null,
+        created: false,
+        masked: false,
+        effective: transaction.unchangedEffective,
+        warning: null,
+      }
+    }
+    const verified = await transaction.verify({ context: reloadContext, watch: watchHolder.current ?? undefined })
+    if (!verified.verified) {
+      return {
+        status: "reload-unconfirmed",
+        path: persisted.path,
+        hash: persisted.hash,
+        backupPath: persisted.backupPath,
+        message: verified.reason ?? "The host did not confirm the configuration reload.",
+        recheck: transaction.recheck(persisted),
+      }
+    }
     return {
       status: "saved",
       path: persisted.path,
       hash: persisted.hash,
-      backupPath: null,
-      created: false,
-      masked: false,
-      effective: prepared.agent?.effective ?? null,
-      warning: null,
-    }
-  }
-
-  const verified = await verifyReload({
-    context: ctx as unknown as ReloadContext,
-    expected: profile,
-    watch,
-  })
-  if (!verified.verified) {
-    return {
-      status: "reload-unconfirmed",
-      path: persisted.path,
-      hash: persisted.hash,
       backupPath: persisted.backupPath,
-      message: verified.reason ?? "The host did not confirm the configuration reload.",
+      created: persisted.created,
+      masked: verified.masked,
+      effective: verified.effective,
+      warning: verified.masked ? maskedWarning(transaction.kind) : null,
     }
-  }
-
-  return {
-    status: "saved",
-    path: persisted.path,
-    hash: persisted.hash,
-    backupPath: persisted.backupPath,
-    created: persisted.created,
-    masked: verified.masked,
-    effective: verified.effective,
-    warning: verified.masked
-      ? "Saved globally, but a higher-precedence project, system, or managed source supplies a different effective value."
-      : null,
+  } finally {
+    watchHolder.current?.dispose()
   }
 }
 
-async function recheckReload(ctx: ServerContext, state: ManagerState, id: string): Promise<SaveResult> {
-  const snapshot = await buildSnapshotFor(ctx, state)
-  const agent = snapshot.agents.find((candidate) => candidate.id.toLowerCase() === id.toLowerCase())
-  if (!agent) {
-    return {
-      status: "failed",
-      path: snapshot.config.primaryPath,
-      stage: "recheck",
-      message: `Agent "${id}" was not found.`,
-      win32Error: null,
-      backupPath: null,
-      recoveryRequired: false,
-    }
-  }
-  const profile: AgentProfile = {
-    id: agent.id,
-    description: agent.description,
-    model: agent.model,
-    system: agent.system,
-    permissions: agent.permissions,
-  }
-  const verified = await verifyReload({ context: ctx as unknown as ReloadContext, expected: profile })
-  if (!verified.verified) {
-    return {
-      status: "reload-unconfirmed",
-      path: agent.target?.path ?? snapshot.config.primaryPath,
-      hash: agent.target?.hash ?? "",
-      backupPath: null,
-      message: verified.reason ?? "The host did not confirm the configuration reload.",
-    }
-  }
+function maskedWarning(kind: RecheckDescriptor["kind"]): string {
+  return kind === "save"
+    ? "Saved globally, but a higher-precedence project, system, or managed source supplies a different effective value."
+    : "The global entry was removed, but a higher-precedence source still defines this agent."
+}
+
+function recheckFailure(path: string, message: string, backupPath: string | null = null): RecheckOutput {
   return {
-    status: "saved",
-    path: agent.target?.path ?? snapshot.config.primaryPath,
-    hash: agent.target?.hash ?? "",
-    backupPath: null,
-    created: false,
-    masked: verified.masked,
-    effective: verified.effective,
-    warning: verified.masked
-      ? "Saved globally, but a higher-precedence source supplies a different effective value."
-      : null,
+    status: "failed",
+    path,
+    stage: "recheck",
+    message,
+    win32Error: null,
+    backupPath,
+    recoveryRequired: false,
   }
 }
 
-async function removeProfile(ctx: ServerContext, state: ManagerState, input: {
-  id: string
-  targetPath: string
-  baseHash: string | null
-}): Promise<SaveResult> {
-  const snapshot = await buildSnapshotFor(ctx, state)
+function rawRecheckPath(input: unknown): string {
+  if (typeof input !== "object" || input === null || !("descriptor" in input)) return ""
+  const descriptor = (input as { descriptor?: unknown }).descriptor
+  if (typeof descriptor !== "object" || descriptor === null || !("path" in descriptor)) return ""
+  const value = (descriptor as { path?: unknown }).path
+  return typeof value === "string" ? value : ""
+}
+
+async function recheckReload(ctx: ServerContext, state: ManagerState, input: RecheckInput): Promise<RecheckOutput> {
+  const parsed = RecheckInputSchema.safeParse(input)
+  if (!parsed.success) {
+    const detail = parsed.error.issues
+      .map((issue) => `${issue.path.map(String).join(".") || "descriptor"}: ${issue.message}`)
+      .join("; ")
+    return recheckFailure(rawRecheckPath(input), `Invalid recheck descriptor: ${detail}`)
+  }
+  const descriptor = parsed.data.descriptor
+  const reloadContext = ctx as unknown as ReloadContext
+  let watch: ReloadWatch | null = null
+  try {
+    watch = watchReload(reloadContext)
+    const verified =
+      descriptor.kind === "save"
+        ? await verifyReload({
+            context: reloadContext,
+            id: descriptor.agentId,
+            saved: descriptor.saved,
+            before: descriptor.before,
+            watch,
+            ...state.reloadTiming,
+          })
+        : await verifyRemoval({
+            context: reloadContext,
+            id: descriptor.agentId,
+            before: descriptor.before.effective,
+            kind: descriptor.kind,
+            watch,
+            ...state.reloadTiming,
+          })
+    if (!verified.verified) {
+      return {
+        status: "reload-unconfirmed",
+        path: descriptor.path,
+        hash: descriptor.hash,
+        backupPath: descriptor.backupPath,
+        message: verified.reason ?? "The host did not confirm the configuration reload.",
+        recheck: descriptor,
+      }
+    }
+    return {
+      status: "saved",
+      path: descriptor.path,
+      hash: descriptor.hash,
+      backupPath: descriptor.backupPath,
+      created: false,
+      masked: verified.masked,
+      effective: verified.effective,
+      warning: verified.masked ? maskedWarning(descriptor.kind) : null,
+    }
+  } catch (error) {
+    return recheckFailure(descriptor.path, error instanceof Error ? error.message : String(error), descriptor.backupPath)
+  } finally {
+    watch?.dispose()
+  }
+}
+
+async function removeProfile(ctx: ServerContext, state: ManagerState, input: RemoveInput): Promise<SaveResult> {
+  const { snapshot, sources } = await buildSnapshotWithSourcesFor(ctx, state)
   const agent = snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.id.toLowerCase())
   if (!agent) {
     return {
@@ -297,62 +430,37 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: {
       reason: "No global override exists to reset.",
     }
   }
-  if (!(await configurationWritable(state.configDir, input.targetPath))) {
+  if (!(await configurationWritable(input.targetPath, state.helper))) {
     return { status: "read-only", path: input.targetPath, reason: "The server configuration is not writable by the server process." }
   }
 
-  const removed: AgentProfile = {
-    id: agent.id,
-    description: agent.description,
-    model: agent.model,
-    system: agent.system,
-    permissions: agent.permissions,
-  }
-  const watch = watchReload(ctx as unknown as ReloadContext)
-  const persisted = await persistRemove(
-    { targetPath: input.targetPath, baseHash: input.baseHash, id: agent.id },
-    { native: state.helper },
-  )
-  if (persisted.status !== "committed") return mapPersistFailure(persisted)
-  if (!persisted.changed) {
-    return {
-      status: "saved",
-      path: persisted.path,
-      hash: persisted.hash,
-      backupPath: null,
-      created: false,
-      masked: false,
-      effective: agent.effective,
-      warning: null,
-    }
-  }
-
-  const verified = await verifyRemoval({
-    context: ctx as unknown as ReloadContext,
-    removed,
-    watch,
-  })
-  if (!verified.verified) {
-    return {
-      status: "reload-unconfirmed",
+  const beforeOwned = preWriteOwnedEntry(sources.documents, agent.id)
+  const removalKind: VerifyRemovalKind = agent.builtIn && agent.sources.length > 0 ? "reset" : "remove"
+  const reloadContext = ctx as unknown as ReloadContext
+  return runPersistTransaction(state, reloadContext, {
+    kind: removalKind,
+    unchangedEffective: agent.effective,
+    persist: (options) => persistRemove({ targetPath: input.targetPath, baseHash: input.baseHash, id: agent.id }, options),
+    verify: ({ context, watch }) =>
+      verifyRemoval({
+        context,
+        id: agent.id,
+        before: agent.effective,
+        kind: removalKind,
+        watch,
+        ...state.reloadTiming,
+      }),
+    recheck: (persisted) => ({
+      kind: removalKind,
+      agentId: agent.id,
+      saved: null,
+      before: { effective: agent.effective, owned: beforeOwned },
       path: persisted.path,
       hash: persisted.hash,
       backupPath: persisted.backupPath,
-      message: verified.reason ?? "The host did not confirm the configuration reload.",
-    }
-  }
-  return {
-    status: "saved",
-    path: persisted.path,
-    hash: persisted.hash,
-    backupPath: persisted.backupPath,
-    created: false,
-    masked: verified.masked,
-    effective: verified.effective,
-    warning: verified.masked
-      ? "The global entry was removed, but a higher-precedence source still defines this agent."
-      : null,
-  }
+      removed: true,
+    }),
+  })
 }
 
 type PreparedEdit =
@@ -360,9 +468,9 @@ type PreparedEdit =
       status: "ready"
       targetPath: string
       baseHash: string | null
-      createMode: "subagent" | "primary"
       persistOriginalId: string | null
       agent: AgentState | null
+      before: PreWriteState
     }
   | { status: "not-ready"; result: SaveResult }
 
@@ -376,7 +484,7 @@ async function prepareEdit(
     baseHash: string | null
   },
 ): Promise<PreparedEdit> {
-  const snapshot = await buildSnapshotFor(ctx, state)
+  const { snapshot, sources } = await buildSnapshotWithSourcesFor(ctx, state)
   const original = input.originalId === null
     ? null
     : snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.originalId!.toLowerCase()) ?? null
@@ -452,7 +560,7 @@ async function prepareEdit(
       result: { status: "read-only", path: input.targetPath, reason: state.native.error ?? "The native helper is unavailable." },
     }
   }
-  if (!(await configurationWritable(state.configDir, input.targetPath))) {
+  if (!(await configurationWritable(input.targetPath, state.helper))) {
     return {
       status: "not-ready",
       result: { status: "read-only", path: input.targetPath, reason: "The server configuration is not writable by the server process." },
@@ -464,13 +572,17 @@ async function prepareEdit(
     return validationFailure(input.targetPath, `The global configuration directory could not be created: ${String(error)}`)
   }
 
+  const originalId = ownedAgentID(existing)
   return {
     status: "ready",
     targetPath: input.targetPath,
     baseHash: input.baseHash,
-    createMode: builtinMode(input.profile.id),
-    persistOriginalId: existing !== null && existing.sources.length > 0 ? existing.id : null,
+    persistOriginalId: originalId,
     agent: existing,
+    before: {
+      effective: existing?.effective ?? null,
+      owned: originalId === null ? null : preWriteOwnedEntry(sources.documents, originalId),
+    },
   }
 }
 
@@ -498,15 +610,16 @@ async function validateModel(ctx: ServerContext, model: string | null): Promise<
   const parsed = parseModelRef(model)
   if (!parsed.ok) return parsed.message
   const models = (await ctx.model.list()).data as unknown as ModelCatalogEntry[]
+  const baseModel = formatModelRef({ providerID: parsed.providerID, modelID: parsed.modelID })
   const found = models.find(
     (candidate) => candidate.providerID === parsed.providerID && (candidate.id === parsed.modelID || (candidate as { modelID?: string }).modelID === parsed.modelID),
   )
-  if (!found) return `Model "${parsed.providerID}/${parsed.modelID}" is not available.`
-  if (found.enabled === false || found.status === "deprecated") return `Model "${parsed.providerID}/${parsed.modelID}" is not available.`
+  if (!found) return `Model "${baseModel}" is not available.`
+  if (found.enabled === false || found.status === "deprecated") return `Model "${baseModel}" is not available.`
   if (parsed.variant !== undefined) {
     const variants = found.variants ?? []
     if (!variants.some((variant) => variant.id === parsed.variant)) {
-      return `Model variant "${parsed.variant}" is not available for "${parsed.providerID}/${parsed.modelID}".`
+      return `Model variant "${parsed.variant}" is not available for "${baseModel}".`
     }
   }
   return null
@@ -543,5 +656,3 @@ async function hashIfExists(targetPath: string): Promise<string | null> {
     return null
   }
 }
-
-export type { EffectiveAgent, JSONDocumentSource, MarkdownSource }

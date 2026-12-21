@@ -149,6 +149,45 @@ describe("source ownership decisions", () => {
     expect(agent.editable).toBe(true)
   })
 
+  test("exposes the inherited effective prompt as a hint for an entry without a system key", async () => {
+    const dir = await fixture({
+      "opencode.jsonc": JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } }),
+    })
+    const snap = await snapshot(dir, {
+      effective: [
+        { id: "reviewer", description: "Reviews", system: "Inherited prompt", mode: "subagent", hidden: false, permissions: [] },
+      ],
+    })
+    const agent = snap.agents.find((candidate) => candidate.id === "reviewer")!
+    expect(agent.system).toBe("")
+    expect(agent.inheritedSystem).toBe("Inherited prompt")
+  })
+
+  test("does not expose an inherited hint when the entry owns a system key", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent", system: "" } } })
+    const dir = await fixture({ "opencode.jsonc": text })
+    const snap = await snapshot(dir, {
+      effective: [
+        { id: "reviewer", description: "Reviews", system: "Should not be used", mode: "subagent", hidden: false, permissions: [] },
+      ],
+    })
+    const agent = snap.agents.find((candidate) => candidate.id === "reviewer")!
+    expect(agent.system).toBe("")
+    expect(agent.inheritedSystem).toBeNull()
+  })
+
+  test("exposes the bundled system prompt as a hint for a built-in without a global entry", async () => {
+    const dir = await fixture({})
+    const snap = await snapshot(dir, {
+      effective: [
+        { id: "general", description: "General", system: "Bundled prompt", mode: "subagent", hidden: false, permissions: [] },
+      ],
+    })
+    const agent = snap.agents.find((candidate) => candidate.id === "general")!
+    expect(agent.system).toBe("")
+    expect(agent.inheritedSystem).toBe("Bundled prompt")
+  })
+
   test("hides maintenance agents", async () => {
     const dir = await fixture({})
     const snap = await snapshot(dir, {

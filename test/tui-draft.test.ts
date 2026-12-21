@@ -1,0 +1,129 @@
+import { describe, expect, test } from "bun:test"
+import type { SnapshotOutput, SourceRef } from "../src/rpc.ts"
+import { orderedSources, readOnlyReason, saveConfirmation, type Draft } from "../src/tui/draft.ts"
+import { agentState as agent } from "./helpers/tui.ts"
+
+function snapshot(overrides: Partial<SnapshotOutput["config"]> = {}): SnapshotOutput {
+  return {
+    server: { version: "2.4.1", platform: "win32", arch: "x64" },
+    config: {
+      dir: "C:/config",
+      primaryPath: "C:/config/opencode.json",
+      defaultPath: "C:/config/opencode.jsonc",
+      defaultHash: null,
+      writable: false,
+      readOnlyReason: "The server configuration is not writable by the server process.",
+      ...overrides,
+    },
+    native: { available: true, error: null, sha256: "abc" },
+    agents: [],
+    generatedAt: "2026-01-01T00:00:00.000Z",
+  }
+}
+
+function draft(overrides: Partial<Draft> = {}): Draft {
+  return {
+    id: "reviewer",
+    description: "Reviews changes",
+    model: null,
+    system: "",
+    permissions: [],
+    ...overrides,
+  }
+}
+
+const source = (path: string, precedence: number, format: SourceRef["format"] = "jsonc"): SourceRef => ({
+  path,
+  format,
+  precedence,
+  id: "reviewer",
+})
+
+describe("save confirmation decision", () => {
+  test("does not confirm a new custom profile", () => {
+    expect(saveConfirmation(draft({ id: "writer" }), null)).toBeNull()
+  })
+
+  test("does not confirm an in-place edit of an existing profile", () => {
+    expect(saveConfirmation(draft(), agent())).toBeNull()
+  })
+
+  test("confirms creating a new override for a visible built-in ID", () => {
+    expect(saveConfirmation(draft({ id: "general" }), null)).toEqual({ builtInTarget: true, rename: false })
+  })
+
+  test("confirms writing an override from a listed built-in without a global entry", () => {
+    const builtIn = agent({
+      id: "general",
+      kind: "builtin",
+      builtIn: true,
+      sources: [],
+      sourcePath: null,
+      target: { path: "C:/config/opencode.jsonc", exists: false, hash: null },
+    })
+    expect(saveConfirmation(draft({ id: "general" }), builtIn)).toEqual({ builtInTarget: true, rename: false })
+  })
+
+  test("does not confirm editing an existing built-in override in place", () => {
+    const override = agent({ id: "general", kind: "override", builtIn: true })
+    expect(saveConfirmation(draft({ id: "general" }), override)).toBeNull()
+  })
+
+  test("confirms renaming an existing profile without a built-in target", () => {
+    expect(saveConfirmation(draft({ id: "critic" }), agent())).toEqual({ builtInTarget: false, rename: true })
+  })
+
+  test("confirms renaming an existing profile to a visible built-in ID for both reasons", () => {
+    expect(saveConfirmation(draft({ id: "explore" }), agent())).toEqual({ builtInTarget: true, rename: true })
+  })
+
+  test("confirms renaming a built-in override away to a custom ID only as a rename", () => {
+    const override = agent({ id: "general", kind: "override", builtIn: true })
+    expect(saveConfirmation(draft({ id: "reviewer" }), override)).toEqual({ builtInTarget: false, rename: true })
+  })
+
+  test("does not confirm creating a custom profile from a listed built-in under a new ID", () => {
+    const builtIn = agent({
+      id: "general",
+      kind: "builtin",
+      builtIn: true,
+      sources: [],
+      sourcePath: null,
+      target: { path: "C:/config/opencode.jsonc", exists: false, hash: null },
+    })
+    expect(saveConfirmation(draft({ id: "reviewer" }), builtIn)).toBeNull()
+  })
+})
+
+describe("multi-source precedence display", () => {
+  test("orders every source from lowest to highest precedence and marks only the highest", () => {
+    const sources = [
+      source("C:/config/agents/reviewer.md", 2, "markdown"),
+      source("C:/config/opencode.json", 0, "json"),
+      source("C:/config/opencode.jsonc", 1),
+    ]
+
+    expect(orderedSources(sources)).toEqual([
+      { path: "C:/config/opencode.json", highest: false },
+      { path: "C:/config/opencode.jsonc", highest: false },
+      { path: "C:/config/agents/reviewer.md", highest: true },
+    ])
+  })
+
+  test("returns an empty list when no sources contribute", () => {
+    expect(orderedSources([])).toEqual([])
+  })
+})
+
+describe("profile read-only reason", () => {
+  test("uses the config writability reason for a new profile", () => {
+    expect(readOnlyReason(snapshot(), null)).toBe("The server configuration is not writable by the server process.")
+  })
+
+  test("uses the owning agent's reason for an existing profile instead of the default-target reason", () => {
+    expect(readOnlyReason(snapshot(), agent())).toBeNull()
+    expect(readOnlyReason(snapshot({ readOnlyReason: "parse error" }), agent({ readOnlyReason: "Multi-source." }))).toBe(
+      "Multi-source.",
+    )
+  })
+})

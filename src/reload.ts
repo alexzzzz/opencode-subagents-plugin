@@ -1,4 +1,5 @@
-import type { AgentProfile, EffectiveAgent, PermissionRule } from "./types.ts"
+import { formatModelRef, modelRefEquals } from "./identity.ts"
+import type { EffectiveAgent, OwnedAgentEntry, PermissionRule } from "./types.ts"
 
 export type ReloadAgentInfo = {
   id: string
@@ -56,15 +57,27 @@ export function watchReload(context: ReloadContext): ReloadWatch {
   }
 }
 
-export type VerifyReloadInput = {
-  context: ReloadContext
-  expected: AgentProfile
-  watch?: ReloadWatch
+export type ReloadWaitOptions = {
   timeoutMs?: number
   pollMs?: number
   settleMs?: number
   sleep?: (ms: number) => Promise<void>
   now?: () => number
+}
+
+export type PreWriteState = {
+  /** Effective agent before persistence, or null when the agent was absent. */
+  effective: EffectiveAgent | null
+  /** Global entry owned before persistence, or null when the agent had no global entry. */
+  owned: OwnedAgentEntry | null
+}
+
+export type VerifyReloadInput = ReloadWaitOptions & {
+  context: ReloadContext
+  id: string
+  saved: OwnedAgentEntry
+  before: PreWriteState
+  watch?: ReloadWatch
 }
 
 export type VerifyReloadResult = {
@@ -75,7 +88,27 @@ export type VerifyReloadResult = {
   eventObserved: boolean
 }
 
-export async function verifyReload(input: VerifyReloadInput): Promise<VerifyReloadResult> {
+export type VerifyRemovalKind = "remove" | "reset"
+
+export type VerifyRemovalInput = ReloadWaitOptions & {
+  context: ReloadContext
+  id: string
+  /** Effective agent before removal or reset, or null when it was absent. */
+  before: EffectiveAgent | null
+  /** Custom-agent removal confirms only absence; built-in reset confirms absence or a changed effective agent. */
+  kind: VerifyRemovalKind
+  watch?: ReloadWatch
+}
+
+type WaitForReloadInput = ReloadWaitOptions & {
+  context: ReloadContext
+  id: string
+  watch?: ReloadWatch
+  matches(latest: EffectiveAgent | null): boolean
+  maskedReason: string
+}
+
+async function waitForReload(input: WaitForReloadInput): Promise<VerifyReloadResult> {
   const timeoutMs = input.timeoutMs ?? 5_000
   const pollMs = input.pollMs ?? 100
   // An event only says the host noticed the file. The rebuilt agent state
@@ -107,38 +140,37 @@ export async function verifyReload(input: VerifyReloadInput): Promise<VerifyRelo
   try {
     let latest: EffectiveAgent | null = null
     for (;;) {
-      latest = await readEffective(input.context, input.expected.id)
-      const matches = latest !== null && effectiveMatches(input.expected, latest)
-    if (matches) {
-      return { verified: true, masked: false, effective: latest, reason: null, eventObserved }
-    }
-    if (eventAt !== null && now() - eventAt >= settleMs) {
-      return {
-        verified: true,
-        masked: true,
-        effective: latest,
-        reason: "The host reloaded the configuration, but the effective agent differs from the saved global entry.",
-        eventObserved,
+      latest = await readEffective(input.context, input.id)
+      if (input.matches(latest)) {
+        return { verified: true, masked: false, effective: latest, reason: null, eventObserved }
       }
-    }
-    if (now() - started >= timeoutMs) {
-      if (eventObserved) {
+      if (eventAt !== null && now() - eventAt >= settleMs) {
         return {
           verified: true,
           masked: true,
           effective: latest,
-          reason: "The host reloaded the configuration, but the effective agent differs from the saved global entry.",
+          reason: input.maskedReason,
           eventObserved,
         }
       }
-      return {
-        verified: false,
-        masked: false,
-        effective: latest,
-        reason: `The host did not confirm the configuration reload within ${timeoutMs} ms.`,
-        eventObserved,
+      if (now() - started >= timeoutMs) {
+        if (eventObserved) {
+          return {
+            verified: true,
+            masked: true,
+            effective: latest,
+            reason: input.maskedReason,
+            eventObserved,
+          }
+        }
+        return {
+          verified: false,
+          masked: false,
+          effective: latest,
+          reason: `The host did not confirm the configuration reload within ${timeoutMs} ms.`,
+          eventObserved,
+        }
       }
-    }
       await sleep(pollMs)
     }
   } finally {
@@ -147,108 +179,105 @@ export async function verifyReload(input: VerifyReloadInput): Promise<VerifyRelo
   }
 }
 
-async function readEffective(context: ReloadContext, id: string): Promise<EffectiveAgent | null> {
-  try {
-    const response = await context.agent.get({ agentID: id })
-    const agent = "data" in response ? response.data : response
-    return {
-      id: agent.id,
-      description: agent.description ?? null,
-      model: agent.model ? `${agent.model.providerID}/${agent.model.id}${agent.model.variant ? `#${agent.model.variant}` : ""}` : null,
-      system: agent.system ?? null,
-      mode: agent.mode,
-      hidden: agent.hidden,
-      permissions: [...agent.permissions],
-    }
-  } catch {
-    return null
-  }
-}
-
-export type VerifyRemovalInput = {
-  context: ReloadContext
-  removed: AgentProfile
-  watch?: ReloadWatch
-  timeoutMs?: number
-  pollMs?: number
-  settleMs?: number
-  sleep?: (ms: number) => Promise<void>
-  now?: () => number
+export async function verifyReload(input: VerifyReloadInput): Promise<VerifyReloadResult> {
+  const { context, id, saved, before, watch, timeoutMs, pollMs, settleMs, sleep, now } = input
+  return waitForReload({
+    context,
+    id,
+    watch,
+    timeoutMs,
+    pollMs,
+    settleMs,
+    sleep,
+    now,
+    matches: (latest) => latest !== null && savedEntryMatches(before, saved, latest),
+    maskedReason: "The host reloaded the configuration, but the effective agent differs from the saved global entry.",
+  })
 }
 
 export async function verifyRemoval(input: VerifyRemovalInput): Promise<VerifyReloadResult> {
-  const timeoutMs = input.timeoutMs ?? 5_000
-  const pollMs = input.pollMs ?? 100
-  const settleMs = input.settleMs ?? 1_000
-  const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
-  const now = input.now ?? Date.now
-  const started = now()
-  let eventObserved = false
-  let eventAt: number | null = null
-  let eventTimer: ReturnType<typeof setTimeout> | null = null
-  if (input.watch) {
-    eventTimer = setTimeout(() => input.watch?.dispose(), timeoutMs)
-    void input.watch.event.then((observed) => {
-      eventObserved = observed
-      if (observed) eventAt = now()
-    })
-  }
-
-  try {
-    await input.context.agent.reload().catch(() => {})
-  } catch {
-    // Best effort; the config watcher is the normal path.
-  }
-
-  try {
-    let latest: EffectiveAgent | null = null
-    for (;;) {
-      latest = await readEffective(input.context, input.removed.id)
-      const changed = latest === null || !effectiveMatches(input.removed, latest)
-    if (changed) {
-      return { verified: true, masked: false, effective: latest, reason: null, eventObserved }
-    }
-    if (eventAt !== null && now() - eventAt >= settleMs) {
-      return {
-        verified: true,
-        masked: true,
-        effective: latest,
-        reason: "The host reloaded the configuration, but a higher-precedence source still defines this agent.",
-        eventObserved,
-      }
-    }
-    if (now() - started >= timeoutMs) {
-      if (eventObserved) {
-        return {
-          verified: true,
-          masked: true,
-          effective: latest,
-          reason: "The host reloaded the configuration, but a higher-precedence source still defines this agent.",
-          eventObserved,
-        }
-      }
-      return {
-        verified: false,
-        masked: false,
-        effective: latest,
-        reason: `The host did not confirm the configuration reload within ${timeoutMs} ms.`,
-        eventObserved,
-      }
-    }
-      await sleep(pollMs)
-    }
-  } finally {
-    if (eventTimer !== null) clearTimeout(eventTimer)
-    input.watch?.dispose()
-  }
+  const { context, id, before, kind, watch, timeoutMs, pollMs, settleMs, sleep, now } = input
+  return waitForReload({
+    context,
+    id,
+    watch,
+    timeoutMs,
+    pollMs,
+    settleMs,
+    sleep,
+    now,
+    matches: (latest) => removalMatches(kind, before, latest),
+    maskedReason: "The host reloaded the configuration, but a higher-precedence source still defines this agent.",
+  })
 }
 
-export function effectiveMatches(expected: AgentProfile, effective: EffectiveAgent): boolean {
-  if (expected.description !== "" && expected.description !== (effective.description ?? "")) return false
-  if (expected.model !== null && expected.model !== effective.model) return false
-  if (expected.system !== "" && expected.system !== (effective.system ?? "")) return false
-  if (expected.permissions.length > 0 && !containsInOrder(effective.permissions, expected.permissions)) return false
+function removalMatches(kind: VerifyRemovalKind, before: EffectiveAgent | null, latest: EffectiveAgent | null): boolean {
+  if (latest === null) return true
+  if (kind === "remove") return false
+  return !effectiveAgentsEqual(before, latest)
+}
+
+function savedEntryMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
+  if (current.description !== saved.description) return false
+  if (!modelMatches(before, saved, current)) return false
+  if (!systemMatches(before, saved, current)) return false
+  return permissionsMatch(before, saved, current)
+}
+
+function modelMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
+  if (saved.model !== null) return modelRefEquals(current.model, saved.model)
+  const previousOwned = before.owned?.model ?? null
+  if (previousOwned !== null) return !modelRefEquals(current.model, previousOwned)
+  return modelRefEquals(current.model, before.effective?.model ?? null)
+}
+
+function systemMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
+  if (saved.system !== null) return current.system === saved.system
+  const previousOwned = before.owned?.system ?? null
+  if (previousOwned !== null) return current.system !== previousOwned
+  return current.system === (before.effective?.system ?? null)
+}
+
+function permissionsMatch(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
+  const savedRules = saved.permissions
+  const previousOwned = before.owned?.permissions ?? []
+  if (savedRules.length > 0) {
+    if (!containsInOrder(current.permissions, savedRules)) return false
+    return removedRulesAbsent(previousOwned, savedRules, current.permissions)
+  }
+  if (previousOwned.length > 0) {
+    return removedRulesAbsent(previousOwned, [], current.permissions)
+  }
+  return permissionsEqual(current.permissions, before.effective?.permissions ?? [])
+}
+
+function removedRulesAbsent(
+  previousOwned: readonly PermissionRule[],
+  savedRules: readonly PermissionRule[],
+  effectiveRules: readonly PermissionRule[],
+): boolean {
+  for (const rule of previousOwned) {
+    if (savedRules.some((savedRule) => sameRule(savedRule, rule))) continue
+    if (effectiveRules.some((effectiveRule) => sameRule(effectiveRule, rule))) return false
+  }
   return true
+}
+
+function effectiveAgentsEqual(left: EffectiveAgent | null, right: EffectiveAgent | null): boolean {
+  if (left === null || right === null) return left === right
+  return (
+    left.id === right.id &&
+    left.description === right.description &&
+    modelRefEquals(left.model, right.model) &&
+    left.system === right.system &&
+    left.mode === right.mode &&
+    left.hidden === right.hidden &&
+    permissionsEqual(left.permissions, right.permissions)
+  )
+}
+
+function permissionsEqual(left: readonly PermissionRule[], right: readonly PermissionRule[]): boolean {
+  return left.length === right.length && left.every((rule, index) => sameRule(rule, right[index]!))
 }
 
 function containsInOrder(haystack: readonly PermissionRule[], needles: readonly PermissionRule[]): boolean {
@@ -262,4 +291,22 @@ function containsInOrder(haystack: readonly PermissionRule[], needles: readonly 
 
 function sameRule(left: PermissionRule, right: PermissionRule): boolean {
   return left.action === right.action && left.resource === right.resource && left.effect === right.effect
+}
+
+async function readEffective(context: ReloadContext, id: string): Promise<EffectiveAgent | null> {
+  try {
+    const response = await context.agent.get({ agentID: id })
+    const agent = "data" in response ? response.data : response
+    return {
+      id: agent.id,
+      description: agent.description ?? null,
+      model: agent.model ? formatModelRef({ providerID: agent.model.providerID, modelID: agent.model.id, variant: agent.model.variant }) : null,
+      system: agent.system ?? null,
+      mode: agent.mode,
+      hidden: agent.hidden,
+      permissions: [...agent.permissions],
+    }
+  } catch {
+    return null
+  }
 }

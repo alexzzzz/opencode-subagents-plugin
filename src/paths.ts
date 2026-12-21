@@ -1,8 +1,9 @@
-import { access, mkdir, stat } from "node:fs/promises"
-import { constants } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { open, stat, unlink } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import type { NativeHelper } from "./native.ts"
 
 export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -39,17 +40,41 @@ export async function exists(pathname: string): Promise<boolean> {
   }
 }
 
-export async function isWritable(pathname: string): Promise<boolean> {
+// "r+" opens an existing file for write access without O_TRUNC, so an ACL or
+// read-only-attribute denial fails here without changing the file content.
+export async function isFileWritable(pathname: string): Promise<boolean> {
   try {
-    await access(pathname, constants.W_OK)
-    return true
+    const handle = await open(pathname, "r+")
+    try {
+      await handle.close()
+      return true
+    } catch {
+      return false
+    }
   } catch {
     return false
   }
 }
 
-export async function ensureConfigDir(configDir: string): Promise<void> {
-  await mkdir(configDir, { recursive: true })
+// writeTemporary creates the probe with CREATE_NEW and a protected DACL. The
+// probe is removed only after a successful create, so a pre-existing path is
+// never deleted.
+export async function isDirectoryWritable(directory: string, native: NativeHelper | null): Promise<boolean> {
+  if (native === null) return false
+  const probePath = path.join(directory, `.subagents-write-probe-${randomUUID()}.tmp`)
+  let created: boolean
+  try {
+    created = native.writeTemporary(probePath, Buffer.alloc(0)).ok
+  } catch {
+    return false
+  }
+  if (!created) return false
+  try {
+    await unlink(probePath)
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function nativeHelperPaths(packageRoot = PACKAGE_ROOT): { binary: string; hash: string } {
@@ -57,8 +82,4 @@ export function nativeHelperPaths(packageRoot = PACKAGE_ROOT): { binary: string;
     binary: path.join(packageRoot, "native", "replace-file.win32-x64.node"),
     hash: path.join(packageRoot, "native", "replace-file.win32-x64.sha256"),
   }
-}
-
-export function isSupportedPlatform(platform = process.platform, arch = process.arch): boolean {
-  return platform === "win32" && arch === "x64"
 }

@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { readFileSync } from "node:fs"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { loadNativeHelper } from "../src/native.ts"
@@ -31,6 +33,48 @@ describe("native helper loading", () => {
   test("refuses a missing or unverified addon", async () => {
     const loaded = await loadNativeHelper({ packageRoot: path.join(tmpdir(), "does-not-exist-subagents") })
     expect(loaded.status.available).toBe(false)
+  })
+
+  test("refuses a missing hash file when the addon exists", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "subagents-native-missing-hash-"))
+    dirs.push(dir)
+    await mkdir(path.join(dir, "native"), { recursive: true })
+    await writeFile(path.join(dir, "native", "replace-file.win32-x64.node"), "binary", "utf8")
+    const loaded = await loadNativeHelper({ packageRoot: dir })
+    expect(loaded.status).toEqual({
+      available: false,
+      error: expect.stringContaining("Native helper or hash file is missing:"),
+      sha256: null,
+    })
+    expect(loaded.helper).toBeNull()
+  })
+
+  test("refuses an addon whose SHA-256 does not match", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "subagents-native-hash-"))
+    dirs.push(dir)
+    await mkdir(path.join(dir, "native"), { recursive: true })
+    await writeFile(path.join(dir, "native", "replace-file.win32-x64.node"), "binary", "utf8")
+    await writeFile(path.join(dir, "native", "replace-file.win32-x64.sha256"), "0000  replace-file.win32-x64.node\n", "utf8")
+    const loaded = await loadNativeHelper({ packageRoot: dir })
+    expect(loaded.status.available).toBe(false)
+    expect(loaded.status.error).toBe("Native helper SHA-256 verification failed.")
+    expect(loaded.status.sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(loaded.helper).toBeNull()
+  })
+
+  test("refuses a hash-verified addon that fails to load", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "subagents-native-bad-"))
+    dirs.push(dir)
+    await mkdir(path.join(dir, "native"), { recursive: true })
+    const binary = path.join(dir, "native", "replace-file.win32-x64.node")
+    await writeFile(binary, "not a native addon", "utf8")
+    const hash = createHash("sha256").update(readFileSync(binary)).digest("hex")
+    await writeFile(path.join(dir, "native", "replace-file.win32-x64.sha256"), `${hash}  replace-file.win32-x64.node\n`, "utf8")
+    const loaded = await loadNativeHelper({ packageRoot: dir })
+    expect(loaded.status.available).toBe(false)
+    expect(loaded.status.error).toContain("Native helper failed to load:")
+    expect(loaded.status.sha256).toBe(hash)
+    expect(loaded.helper).toBeNull()
   })
 })
 
@@ -100,6 +144,24 @@ describe("native ReplaceFileW helper", () => {
     expect(result.ok).toBe(false)
     expect(result.win32Error).toBeGreaterThan(0)
     expect(await readFile(temporary, "utf8")).toBe("already here")
+  })
+
+  test.skipIf(!supported)("creates a new file with a protected DACL", async () => {
+    const loaded = await loadNativeHelper()
+    if (loaded.helper === null) return
+    const { dir } = await fixture()
+    const target = path.join(dir, "created.jsonc")
+    const result = loaded.helper.writeTemporary(target, Buffer.from('{"agents":{}}'))
+    expect(result).toEqual({ ok: true, win32Error: 0 })
+    expect(await readFile(target, "utf8")).toBe('{"agents":{}}')
+    const escaped = target.replaceAll("'", "''")
+    const acl = spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", `[Console]::Out.Write((Get-Item -LiteralPath '${escaped}').GetAccessControl().AreAccessRulesProtected)`],
+      { encoding: "utf8", windowsHide: true },
+    )
+    expect(acl.status).toBe(0)
+    expect(acl.stdout.trim()).toBe("True")
   })
 
   test.skipIf(!supported)("returns the exact sharing violation while a target handle has share mode 0", async () => {
