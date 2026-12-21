@@ -25,7 +25,7 @@ Restart OpenCode, open the command palette, and run the Subagent Manager command
 ## What it does
 
 - Lists built-in and custom agents with their kind, model, rule count, and read-only state.
-- Edits the ID, description, model, system prompt, and ordered permission rules.
+- Edits the ID, description, model, system prompt, and ordered permission rules, cycling each rule's effect through `allow`, `ask`, and `deny` while action and resource stay free-form.
 - Creates a new `opencode.jsonc` when no global JSON or JSONC source exists.
 - Resets a built-in override, or deletes a custom entry after typing its ID.
 - Shows a read-only effective preview that is explicitly an approximation.

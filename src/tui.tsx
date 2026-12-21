@@ -4,7 +4,7 @@ import type { KeyEvent, TextareaRenderable } from "@opentui/core"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { SubagentManagerRpc } from "./rpc.ts"
 import type { SaveResult, SnapshotOutput } from "./rpc.ts"
-import type { EffectiveAgent, PermissionEffect, PermissionRule } from "./types.ts"
+import type { EffectiveAgent, PermissionRule } from "./types.ts"
 import {
   defaultDraftID,
   draftEquals,
@@ -20,6 +20,7 @@ import {
   applyComposer,
   composerFromRule,
   composerIssue,
+  cycleEffect,
   emptyComposer,
   moveRule,
   removeRule,
@@ -31,6 +32,7 @@ type Focus = "list" | "id" | "description" | "model" | "system" | "permissions"
 type View = "main" | "model" | "permissions" | "confirm" | "discard" | "conflict" | "failure"
 
 const FIELD_ORDER: Focus[] = ["id", "description", "model", "system", "permissions"]
+const COMPOSER_HINT = "Tab next · ←/→ effect · Enter next/commit · Esc back"
 
 export default Plugin.define({
   id: "subagents.manager.tui",
@@ -256,6 +258,16 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     setPermComposeField("action")
     setPermError(null)
     setPermEditing("compose")
+  }
+
+  function composerEffectFocused(): boolean {
+    return view() === "permissions" && permEditing() === "compose" && permComposeField() === "effect"
+  }
+
+  function cycleComposerEffect(delta: number) {
+    if (busy()) return
+    setPermComposer({ ...permComposer(), effect: cycleEffect(permComposer().effect, delta) })
+    setPermError(null)
   }
 
   function commitComposer() {
@@ -558,7 +570,6 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       key.preventDefault()
       if (permComposeField() === "action") setPermComposeField("resource")
       else if (permComposeField() === "resource") setPermComposeField("effect")
-      else commitComposer()
     }
   }
 
@@ -646,7 +657,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
         enabled: () =>
           !busy() &&
           ((view() === "main" && focus() === "list") ||
-            (view() === "permissions" && permEditing() === "list") ||
+            (view() === "permissions" && (permEditing() === "list" || composerEffectFocused())) ||
             view() === "discard"),
         run: () => {
           if (view() === "discard") {
@@ -654,6 +665,10 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
             return
           }
           if (view() === "permissions") {
+            if (permEditing() === "compose") {
+              commitComposer()
+              return
+            }
             const rule = permRules()[permIndex()]
             if (rule) startComposer(rule, permIndex())
             return
@@ -674,20 +689,44 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
           !busy() &&
           view() !== "model" &&
           view() !== "confirm" &&
-          !(view() === "permissions" && permEditing() === "compose"),
+          !(view() === "permissions" && permEditing() === "compose" && !composerEffectFocused()),
         run: cancel,
       },
       {
         id: "subagents.manager.tab",
         bind: "tab",
-        enabled: () => !busy() && view() === "main" && mode() === "edit" && !isTextFocus(),
-        run: () => cycleFocus(1),
+        enabled: () => !busy() && ((view() === "main" && mode() === "edit" && !isTextFocus()) || composerEffectFocused()),
+        run: () => {
+          if (composerEffectFocused()) {
+            setPermComposeField("action")
+            return
+          }
+          cycleFocus(1)
+        },
       },
       {
         id: "subagents.manager.shift-tab",
         bind: "shift+tab",
-        enabled: () => !busy() && view() === "main" && mode() === "edit" && !isTextFocus(),
-        run: () => cycleFocus(-1),
+        enabled: () => !busy() && ((view() === "main" && mode() === "edit" && !isTextFocus()) || composerEffectFocused()),
+        run: () => {
+          if (composerEffectFocused()) {
+            setPermComposeField("resource")
+            return
+          }
+          cycleFocus(-1)
+        },
+      },
+      {
+        id: "subagents.manager.composer-effect-prev",
+        bind: "left",
+        enabled: () => !busy() && composerEffectFocused(),
+        run: () => cycleComposerEffect(-1),
+      },
+      {
+        id: "subagents.manager.composer-effect-next",
+        bind: "right",
+        enabled: () => !busy() && composerEffectFocused(),
+        run: () => cycleComposerEffect(1),
       },
       {
         id: "subagents.manager.model",
@@ -837,7 +876,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       if (view() === "model") return "Type to filter · ↑↓ select · Enter choose · Esc close"
       if (view() === "permissions") {
         return permEditing() === "compose"
-          ? "Tab next · Enter commit · Esc back"
+          ? COMPOSER_HINT
           : "↑↓ select · Enter edit · a add · x remove · Shift+↑↓ reorder · Esc close"
       }
       if (view() === "confirm") return "Type the agent ID, then Enter · Esc cancel"
@@ -1140,7 +1179,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
                   <input
                     value={permComposer().action}
                     focused={permComposeField() === "action" && !busy()}
-                    placeholder="action, e.g. edit, shell, subagent, *"
+                    placeholder="action, free-form, e.g. edit, shell, subagent, *"
                     onInput={(value) => {
                       if (!busy()) setPermComposer({ ...permComposer(), action: value })
                     }}
@@ -1148,10 +1187,21 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
                     backgroundColor={colors.input}
                     focusedBackgroundColor={colors.selected}
                   />
+                  <text
+                    fg={colors.muted}
+                    onMouseDown={() => {
+                      if (busy()) return
+                      setPermComposer({ ...permComposer(), action: "*" })
+                      setPermComposeField("resource")
+                      setPermError(null)
+                    }}
+                  >
+                    [*] use wildcard action
+                  </text>
                   <input
                     value={permComposer().resource}
                     focused={permComposeField() === "resource" && !busy()}
-                    placeholder="resource, e.g. * or /path/**"
+                    placeholder="resource, free-form, accepts * and ? wildcards"
                     onInput={(value) => {
                       if (!busy()) setPermComposer({ ...permComposer(), resource: value })
                     }}
@@ -1159,21 +1209,24 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
                     backgroundColor={colors.input}
                     focusedBackgroundColor={colors.selected}
                   />
-                  <input
-                    value={permComposer().effect}
-                    focused={permComposeField() === "effect" && !busy()}
-                    placeholder="allow | ask | deny"
-                    onInput={(value) => {
-                      if (!busy()) setPermComposer({ ...permComposer(), effect: value as PermissionEffect })
+                  <box
+                    flexDirection="row"
+                    gap={1}
+                    backgroundColor={permComposeField() === "effect" && !busy() ? colors.selected : undefined}
+                    onMouseDown={() => {
+                      if (busy()) return
+                      setPermComposeField("effect")
+                      cycleComposerEffect(1)
                     }}
-                    onKeyDown={onComposerKey}
-                    backgroundColor={colors.input}
-                    focusedBackgroundColor={colors.selected}
-                  />
+                  >
+                    <text fg={colors.muted}>Effect</text>
+                    <text fg={colors.text}>◀ {permComposer().effect} ▶</text>
+                    <text fg={colors.faint}>←/→ cycle</text>
+                  </box>
                   <Show when={permError()}>
                     {(message: () => string) => <text fg={colors.error}>{message()}</text>}
                   </Show>
-                  <text fg={colors.faint}>Tab next · Enter commit · Esc back</text>
+                  <text fg={colors.faint}>{COMPOSER_HINT}</text>
                 </box>
               </Show>
             </box>
