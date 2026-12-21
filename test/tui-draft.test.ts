@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import type { SnapshotOutput, SourceRef } from "../src/rpc.ts"
+import type { AgentState, SnapshotOutput, SourceRef } from "../src/rpc.ts"
 import {
   canRemoveAgent,
+  draftFromAgent,
+  issueFor,
+  localIssues,
   orderedSources,
   readOnlyReason,
   reloadShortcutEnabled,
@@ -143,6 +146,58 @@ describe("profile read-only reason", () => {
     expect(readOnlyReason(snapshot({ readOnlyReason: "parse error" }), agent({ readOnlyReason: "Multi-source." }))).toBe(
       "Multi-source.",
     )
+  })
+})
+
+describe("local draft validation for Agent IDs", () => {
+  const noModels = new Set<string>()
+  const storedAgent = (id: string, storedKey: string): AgentState =>
+    agent({
+      id,
+      sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 0, id: storedKey }],
+    })
+  const editableSnapshot = (agents: AgentState[]): SnapshotOutput => ({
+    ...snapshot({ writable: true, readOnlyReason: null }),
+    agents,
+  })
+  const helper = storedAgent("helper", "helper")
+  const legacy = storedAgent("myagent", "MyAgent")
+
+  test("rejects a case-only change of a conforming stored ID with a clear message", () => {
+    const issues = localIssues(draft({ id: "Helper" }), helper, editableSnapshot([helper]), noModels)
+    expect(issueFor(issues, "id")).toBe(
+      'Agent IDs are case-insensitive. Keep the stored casing "helper" or choose a different Agent ID.',
+    )
+  })
+
+  test("seeds a non-conforming stored ID exactly so it stays editable", () => {
+    const seeded = draftFromAgent(legacy)
+    expect(seeded.id).toBe("MyAgent")
+    expect(issueFor(localIssues(seeded, legacy, editableSnapshot([legacy]), noModels), "id")).toBeNull()
+
+    const changed = { ...seeded, description: "Updated description" }
+    expect(issueFor(localIssues(changed, legacy, editableSnapshot([legacy]), noModels), "id")).toBeNull()
+  })
+
+  test("rejects a case-only change of a non-conforming stored ID", () => {
+    const issues = localIssues(draft({ id: "myagent" }), legacy, editableSnapshot([legacy]), noModels)
+    expect(issueFor(issues, "id")).toBe(
+      'Agent IDs are case-insensitive. Keep the stored casing "MyAgent" or choose a different Agent ID.',
+    )
+  })
+
+  test("allows a normal rename to a different lower-case ID", () => {
+    const issues = localIssues(draft({ id: "critic" }), helper, editableSnapshot([helper]), noModels)
+    expect(issueFor(issues, "id")).toBeNull()
+  })
+
+  test("rejects case-only creates against conforming and non-conforming stored IDs", () => {
+    const conforming = localIssues(draft({ id: "Helper" }), null, editableSnapshot([helper]), noModels)
+    expect(conforming.some((issue) => issue.field === "id" && issue.message.includes("lower-case kebab-case"))).toBe(true)
+    expect(conforming.some((issue) => issue.field === "id" && issue.message.includes("already exists"))).toBe(true)
+
+    const nonConforming = localIssues(draft({ id: "myagent" }), null, editableSnapshot([legacy]), noModels)
+    expect(issueFor(nonConforming, "id")).toBe("An agent with this ID already exists.")
   })
 })
 

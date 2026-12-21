@@ -296,7 +296,7 @@ describe("targeted JSONC edits", () => {
     expect((parseJsoncStrict(intoPlan.text) as any).agents.plan.mode).toBe("primary")
   })
 
-  test("edits a differently-cased stored key in place and leaves references untouched", () => {
+  test("edits a non-conforming stored key in place when the draft ID matches it exactly", () => {
     const text = `{
   "permissions": [
     { "action": "subagent", "resource": "MyAgent", "effect": "allow" },
@@ -312,7 +312,7 @@ describe("targeted JSONC edits", () => {
 `
     const result = applyAgentEdit({
       text,
-      profile: profile({ id: "myagent", description: "Updated description" }),
+      profile: profile({ id: "MyAgent", description: "Updated description" }),
       originalId: "MyAgent",
     })
     const parsed = parseJsoncStrict(result.text) as any
@@ -325,25 +325,28 @@ describe("targeted JSONC edits", () => {
     expect(parsed.permissions[0].resource).toBe("MyAgent")
   })
 
-  test("treats a case-only ID difference as an in-place edit", () => {
-    const text = `{
-  "agents": {
-    "MyAgent": {
-      "description": "Old description",
-      "mode": "subagent",
-    },
-  },
-}
-`
-    const result = applyAgentEdit({
-      text,
-      profile: profile({ id: "myagent", description: "New description", system: "", permissions: [] }),
-      originalId: "MyAgent",
-    })
-    const parsed = parseJsoncStrict(result.text) as any
-    expect(parsed.agents.MyAgent.description).toBe("New description")
-    expect(parsed.agents.myagent).toBeUndefined()
-    expect(result.changedPaths).toEqual([["agents", "MyAgent", "description"]])
+  test("rejects case-only ID changes instead of reporting success with the old key", () => {
+    const cases = [
+      { stored: "helper", draft: "Helper" },
+      { stored: "MyAgent", draft: "myagent" },
+    ]
+    for (const { stored, draft } of cases) {
+      const text = JSON.stringify({
+        agents: {
+          [stored]: {
+            description: "Old description",
+            mode: "subagent",
+          },
+        },
+      })
+      expect(() =>
+        applyAgentEdit({
+          text,
+          profile: profile({ id: draft, description: "New description", system: "", permissions: [] }),
+          originalId: stored,
+        }),
+      ).toThrow(`Agent IDs are case-insensitive. Keep the stored casing "${stored}" or choose a different Agent ID.`)
+    }
   })
 
   test("preserves the stored mode and advanced fields on an in-place edit", () => {

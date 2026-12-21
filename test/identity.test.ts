@@ -34,20 +34,52 @@ describe("agent identity", () => {
     expect(isValidNewAgentID("a".repeat(65))).toBe(false)
   })
 
-  test("keeps an existing non-conforming ID editable while unchanged, ignoring letter case", () => {
+  test("keeps an existing non-conforming ID editable only when the draft ID matches it exactly", () => {
     expect(isExistingAgentIDEditable("Reviewer_Name", "Reviewer_Name")).toBe(true)
-    expect(isExistingAgentIDEditable("reviewer_name", "Reviewer_Name")).toBe(true)
-    expect(isExistingAgentIDEditable("Reviewer_Name", "reviewer_name")).toBe(true)
+    expect(isExistingAgentIDEditable("reviewer_name", "Reviewer_Name")).toBe(false)
+    expect(isExistingAgentIDEditable("Reviewer_Name", "reviewer_name")).toBe(false)
+    expect(isExistingAgentIDEditable("MyAgent", "MyAgent")).toBe(true)
+    expect(isExistingAgentIDEditable("myagent", "MyAgent")).toBe(false)
     expect(isExistingAgentIDEditable("Reviewer_Name", null)).toBe(false)
     expect(isExistingAgentIDEditable("Other_Name", "Reviewer_Name")).toBe(false)
+    expect(isExistingAgentIDEditable("other-name", "Reviewer_Name")).toBe(true)
   })
 
-  test("treats a case-insensitive match to the original ID as unchanged in validation", () => {
-    const unchanged = validateProfile(profile({ id: "reviewer_name" }), { originalId: "Reviewer_Name" })
+  test("rejects case-only changes for conforming and non-conforming stored IDs with a clear message", () => {
+    const conforming = validateProfile(profile({ id: "Helper" }), { originalId: "helper" })
+    expect(conforming.find((issue) => issue.field === "id")?.message).toBe(
+      'Agent IDs are case-insensitive. Keep the stored casing "helper" or choose a different Agent ID.',
+    )
+
+    const nonConformingValid = validateProfile(profile({ id: "myagent" }), { originalId: "MyAgent" })
+    expect(nonConformingValid.find((issue) => issue.field === "id")?.message).toBe(
+      'Agent IDs are case-insensitive. Keep the stored casing "MyAgent" or choose a different Agent ID.',
+    )
+
+    const nonConformingInvalid = validateProfile(profile({ id: "reviewer_name" }), { originalId: "Reviewer_Name" })
+    expect(nonConformingInvalid.find((issue) => issue.field === "id")?.message).toBe(
+      'Agent IDs are case-insensitive. Keep the stored casing "Reviewer_Name" or choose a different Agent ID.',
+    )
+  })
+
+  test("keeps an exact stored ID editable and allows ordinary renames in validation", () => {
+    const unchanged = validateProfile(profile({ id: "Reviewer_Name" }), { originalId: "Reviewer_Name" })
     expect(unchanged.some((issue) => issue.field === "id")).toBe(false)
 
-    const renamed = validateProfile(profile({ id: "other_name" }), { originalId: "Reviewer_Name" })
-    expect(renamed.some((issue) => issue.field === "id")).toBe(true)
+    const renamedToValid = validateProfile(profile({ id: "other-name" }), { originalId: "Reviewer_Name" })
+    expect(renamedToValid.some((issue) => issue.field === "id")).toBe(false)
+
+    const renamedToInvalid = validateProfile(profile({ id: "other_name" }), { originalId: "Reviewer_Name" })
+    expect(renamedToInvalid.some((issue) => issue.field === "id")).toBe(true)
+  })
+
+  test("rejects case-only creates against conforming and non-conforming stored IDs", () => {
+    const conforming = validateProfile(profile({ id: "Helper" }), { originalId: null, existingIDs: ["helper"] })
+    expect(conforming.some((issue) => issue.field === "id" && issue.message.includes("lower-case kebab-case"))).toBe(true)
+    expect(conforming.some((issue) => issue.field === "id" && issue.message.includes("already exists"))).toBe(true)
+
+    const nonConforming = validateProfile(profile({ id: "myagent" }), { originalId: null, existingIDs: ["MyAgent"] })
+    expect(nonConforming.some((issue) => issue.field === "id" && issue.message === "An agent with this ID already exists.")).toBe(true)
   })
 
   test("rejects duplicate IDs case-insensitively but allows built-in overrides", () => {
