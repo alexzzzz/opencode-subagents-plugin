@@ -108,6 +108,11 @@ type WaitForReloadInput = ReloadWaitOptions & {
   maskedReason: string
 }
 
+type EffectiveRead =
+  | { status: "found"; agent: EffectiveAgent }
+  | { status: "absent" }
+  | { status: "error"; message: string }
+
 async function waitForReload(input: WaitForReloadInput): Promise<VerifyReloadResult> {
   const timeoutMs = input.timeoutMs ?? 5_000
   const pollMs = input.pollMs ?? 100
@@ -139,21 +144,37 @@ async function waitForReload(input: WaitForReloadInput): Promise<VerifyReloadRes
 
   try {
     let latest: EffectiveAgent | null = null
+    let readError: string | null = null
     for (;;) {
-      latest = await readEffective(input.context, input.id)
-      if (input.matches(latest)) {
-        return { verified: true, masked: false, effective: latest, reason: null, eventObserved }
-      }
-      if (eventAt !== null && now() - eventAt >= settleMs) {
-        return {
-          verified: true,
-          masked: true,
-          effective: latest,
-          reason: input.maskedReason,
-          eventObserved,
+      const read = await readEffective(input.context, input.id)
+      if (read.status === "error") {
+        readError = read.message
+      } else {
+        readError = null
+        latest = read.status === "found" ? read.agent : null
+        if (input.matches(latest)) {
+          return { verified: true, masked: false, effective: latest, reason: null, eventObserved }
+        }
+        if (eventAt !== null && now() - eventAt >= settleMs) {
+          return {
+            verified: true,
+            masked: true,
+            effective: latest,
+            reason: input.maskedReason,
+            eventObserved,
+          }
         }
       }
       if (now() - started >= timeoutMs) {
+        if (readError !== null) {
+          return {
+            verified: false,
+            masked: false,
+            effective: latest,
+            reason: `The host agent state could not be read: ${readError}`,
+            eventObserved,
+          }
+        }
         if (eventObserved) {
           return {
             verified: true,
@@ -232,7 +253,10 @@ function modelMatches(before: PreWriteState, saved: OwnedAgentEntry, current: Ef
 }
 
 function systemMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
-  if (saved.system !== null) return current.system === saved.system
+  if (saved.system !== null) {
+    if (saved.system === "") return current.system === null || current.system === ""
+    return current.system === saved.system
+  }
   const previousOwned = before.owned?.system ?? null
   if (previousOwned !== null) return current.system !== previousOwned
   return current.system === (before.effective?.system ?? null)
@@ -241,23 +265,35 @@ function systemMatches(before: PreWriteState, saved: OwnedAgentEntry, current: E
 function permissionsMatch(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
   const savedRules = saved.permissions
   const previousOwned = before.owned?.permissions ?? []
+  const lowerRulesBefore = lowerSourceRules(before)
   if (savedRules.length > 0) {
     if (!containsInOrder(current.permissions, savedRules)) return false
-    return removedRulesAbsent(previousOwned, savedRules, current.permissions)
+    return removedRulesAbsent(previousOwned, savedRules, current.permissions, lowerRulesBefore)
   }
   if (previousOwned.length > 0) {
-    return removedRulesAbsent(previousOwned, [], current.permissions)
+    return removedRulesAbsent(previousOwned, [], current.permissions, lowerRulesBefore)
   }
   return permissionsEqual(current.permissions, before.effective?.permissions ?? [])
+}
+
+function lowerSourceRules(before: PreWriteState): PermissionRule[] {
+  const remaining = [...(before.effective?.permissions ?? [])]
+  for (const rule of before.owned?.permissions ?? []) {
+    const index = remaining.findIndex((candidate) => sameRule(candidate, rule))
+    if (index >= 0) remaining.splice(index, 1)
+  }
+  return remaining
 }
 
 function removedRulesAbsent(
   previousOwned: readonly PermissionRule[],
   savedRules: readonly PermissionRule[],
   effectiveRules: readonly PermissionRule[],
+  lowerRulesBefore: readonly PermissionRule[],
 ): boolean {
   for (const rule of previousOwned) {
     if (savedRules.some((savedRule) => sameRule(savedRule, rule))) continue
+    if (lowerRulesBefore.some((lowerRule) => sameRule(lowerRule, rule))) continue
     if (effectiveRules.some((effectiveRule) => sameRule(effectiveRule, rule))) return false
   }
   return true
@@ -293,20 +329,37 @@ function sameRule(left: PermissionRule, right: PermissionRule): boolean {
   return left.action === right.action && left.resource === right.resource && left.effect === right.effect
 }
 
-async function readEffective(context: ReloadContext, id: string): Promise<EffectiveAgent | null> {
+async function readEffective(context: ReloadContext, id: string): Promise<EffectiveRead> {
   try {
     const response = await context.agent.get({ agentID: id })
     const agent = "data" in response ? response.data : response
     return {
-      id: agent.id,
-      description: agent.description ?? null,
-      model: agent.model ? formatModelRef({ providerID: agent.model.providerID, modelID: agent.model.id, variant: agent.model.variant }) : null,
-      system: agent.system ?? null,
-      mode: agent.mode,
-      hidden: agent.hidden,
-      permissions: [...agent.permissions],
+      status: "found",
+      agent: {
+        id: agent.id,
+        description: agent.description ?? null,
+        model: agent.model ? formatModelRef({ providerID: agent.model.providerID, modelID: agent.model.id, variant: agent.model.variant }) : null,
+        system: agent.system ?? null,
+        mode: agent.mode,
+        hidden: agent.hidden,
+        permissions: [...agent.permissions],
+      },
     }
-  } catch {
-    return null
+  } catch (error) {
+    if (isAgentNotFoundError(error)) return { status: "absent" }
+    return { status: "error", message: describeAgentReadError(error) }
   }
+}
+
+function isAgentNotFoundError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "_tag" in error && error._tag === "AgentNotFoundError"
+}
+
+function describeAgentReadError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === "string") return message
+  }
+  return String(error)
 }

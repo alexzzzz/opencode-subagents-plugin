@@ -139,7 +139,7 @@ export const RemoveProfileInputSchema = z.object({
   baseHash: z.string().nullable(),
 })
 
-export const RecheckInputSchema = z.object({ descriptor: RecheckDescriptorSchema })
+export const RecheckInputSchema = z.object({ agentId: z.string().min(1) })
 
 const SavedResultSchema = z.object({
   status: z.literal("saved"),

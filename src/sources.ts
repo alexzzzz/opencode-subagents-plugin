@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises"
 import path from "node:path"
-import { sha256Bytes } from "./hash.ts"
+import { FileReadError, readFileWithRetry } from "./file-read.ts"
+import { sha256Text } from "./hash.ts"
 import {
   formatModelRef,
   isBuiltinAgentID,
@@ -71,12 +72,16 @@ export type BuildSnapshotInput = {
 
 const V1_AGENT_KEYS = ["prompt", "disable", "permission", "tools", "temperature", "top_p", "maxSteps", "variant"]
 const WRITABILITY_REASON = "The server configuration is not writable by the server process."
+export const NO_GLOBAL_SOURCE_REASON =
+  "This agent has no global JSON or JSONC source; it is defined only by project or system sources."
 
 export async function discoverSources(configDir: string): Promise<DiscoveredSources> {
   const documents: JSONDocumentSource[] = []
   for (const documentPath of jsonDocumentPaths(configDir)) {
     if (!(await exists(documentPath))) continue
-    const text = await readFile(documentPath, "utf8")
+    const read = await readFileWithRetry(documentPath)
+    if (!read.ok) throw new FileReadError(read.message)
+    const text = read.bytes.toString("utf8")
     const parsed = parseJsonc(text)
     const parseError = parsed.errors.length > 0 ? `JSONC parse error at offset ${parsed.errors[0]!.offset}` : null
     const agents = new Map<string, { key: string; entry: Record<string, unknown> }>()
@@ -90,7 +95,7 @@ export async function discoverSources(configDir: string): Promise<DiscoveredSour
       path: documentPath,
       format: path.extname(documentPath) === ".jsonc" ? "jsonc" : "json",
       text,
-      hash: sha256Bytes(Buffer.from(text, "utf8")),
+      hash: sha256Text(text),
       document: parsed.value,
       parseError,
       agents,
@@ -291,13 +296,14 @@ function buildAgentState(
   const builtIn = isBuiltinAgentID(id)
   const primarySource = sources.length > 0 ? sources[sources.length - 1]! : null
   const kind: AgentKind = builtIn ? (sources.length > 0 ? "override" : "builtin") : "custom"
+  const effectiveOnly = !builtIn && sources.length === 0 && effective !== undefined
   const multiSource = sources.length > 1
   const markdownOnly = sources.length === 1 && primarySource?.format === "markdown"
   const v1 = jsonSources.some((source) => isV1AgentEntry(source.entry)) || markdownSources.some((source) => source.v1)
   const sourcePath = primarySource?.path ?? null
 
   let target: AgentState["target"] = null
-  if (!multiSource && !markdownOnly && !v1) {
+  if (!multiSource && !markdownOnly && !v1 && !effectiveOnly) {
     if (jsonSources.length === 1) {
       const source = jsonSources[0]!
       target = { path: source.document.path, exists: true, hash: source.document.hash }
@@ -342,7 +348,9 @@ function buildAgentState(
   }
 
   let agentReadOnlyReason: string | null = null
-  if (multiSource) {
+  if (effectiveOnly) {
+    agentReadOnlyReason = NO_GLOBAL_SOURCE_REASON
+  } else if (multiSource) {
     agentReadOnlyReason = "This agent is defined by more than one global source. Consolidate the sources before editing."
   } else if (markdownOnly) {
     agentReadOnlyReason = "This agent is defined by a global Markdown file. Migrate it to JSONC before editing."

@@ -6,6 +6,7 @@ import { SubagentManagerRpc } from "./rpc.ts"
 import type { RecheckDescriptor, SaveResult, SnapshotOutput } from "./rpc.ts"
 import type { EffectiveAgent, PermissionRule } from "./types.ts"
 import {
+  canRemoveAgent,
   defaultDraftID,
   draftEquals,
   draftFromAgent,
@@ -14,8 +15,11 @@ import {
   localIssues,
   orderedSources,
   readOnlyReason,
+  reloadShortcutEnabled,
   saveConfirmation,
   type Draft,
+  type ManagerFocus,
+  type ManagerView,
   type SaveConfirmation,
 } from "./tui/draft.ts"
 import { availableModelValues, buildModelOptions, modelLabel, type ModelInfoLike } from "./tui/models.ts"
@@ -31,8 +35,8 @@ import {
 } from "./tui/permissions.ts"
 import { buildRemoveRequest, buildSaveRequest, type OperationRequest } from "./tui/operation.ts"
 
-type Focus = "list" | "id" | "description" | "model" | "system" | "permissions"
-type View = "main" | "model" | "permissions" | "confirm" | "save-confirm" | "discard" | "conflict" | "failure"
+type Focus = ManagerFocus
+type View = ManagerView
 
 const FIELD_ORDER: Focus[] = ["id", "description", "model", "system", "permissions"]
 const COMPOSER_HINT = "Tab next · ←/→ effect · Enter next/commit · Esc back"
@@ -141,13 +145,8 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   const canRetryFromFailure = createMemo(() => view() === "failure" && canSave())
   const failureHint = createMemo(() => {
     const base = "The target was left unchanged or is recoverable from its protected backup."
-    const recheckHint = unconfirmedDescriptor() !== null ? "r to retry reload verification" : ""
-    if (canRetryFromFailure()) {
-      const actions = recheckHint ? `Ctrl+S to retry the save, ${recheckHint}` : "Ctrl+S to retry after fixing the cause"
-      return `${base} Press ${actions}, or Esc to close this message.`
-    }
+    if (canRetryFromFailure()) return `${base} Press Ctrl+S to retry after fixing the cause, or Esc to close this message.`
     if (busy()) return base
-    if (recheckHint) return `${base} Press ${recheckHint}, or Esc to close this message.`
     return `${base} Press Esc to close this message.`
   })
   const visibleAgents = createMemo(() => agents().slice(listOffset(), listOffset() + listRows()))
@@ -327,8 +326,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
 
   function openConfirm() {
     if (busy()) return
-    const agent = selectedAgent()
-    if (!agent || agent.target === null) return
+    if (!canRemoveAgent(selectedAgent())) return
     setConfirmText("")
     setView("confirm")
   }
@@ -458,7 +456,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     setBusy(true)
     setStatus("Rechecking reload…")
     try {
-      const result = await rpc.recheck({ descriptor })
+      const result = await rpc.recheck({ agentId: descriptor.agentId })
       if (result.status === "saved") {
         setUnconfirmedDescriptor(null)
         const message = result.warning ?? "Reload confirmed."
@@ -803,7 +801,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       {
         id: "subagents.manager.delete",
         bind: "ctrl+d",
-        enabled: () => view() === "main" && mode() === "edit" && selectedAgent() !== null && !busy(),
+        enabled: () => view() === "main" && mode() === "edit" && canRemoveAgent(selectedAgent()) && !busy(),
         run: openConfirm,
       },
       {
@@ -833,7 +831,13 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       {
         id: "subagents.manager.reload",
         bind: "r",
-        enabled: () => !busy() && (view() === "conflict" || unconfirmedDescriptor() !== null),
+        enabled: () =>
+          reloadShortcutEnabled({
+            view: view(),
+            focus: focus(),
+            busy: busy(),
+            hasUnconfirmedReload: unconfirmedDescriptor() !== null,
+          }),
         run: () => {
           if (view() === "conflict") reloadAfterConflict()
           else void recheck()
@@ -940,7 +944,6 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       if (view() === "failure") {
         const keys: string[] = []
         if (canRetryFromFailure()) keys.push("Ctrl+S retry save")
-        if (unconfirmedDescriptor() !== null) keys.push("r retry reload")
         keys.push("Esc close message")
         return keys.join(" · ")
       }
@@ -1136,7 +1139,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
               >
                 [Cancel Esc]
               </text>
-              <Show when={selectedAgent() !== null && selectedAgent()!.target !== null && selectedAgent()!.readOnlyReason === null}>
+              <Show when={canRemoveAgent(selectedAgent())}>
                 <text
                   fg={colors.error}
                   onMouseDown={() => {

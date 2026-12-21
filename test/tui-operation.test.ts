@@ -50,6 +50,24 @@ describe("operation request snapshots", () => {
     })
   })
 
+  test("save snapshot keeps the exact stored key from the owning source as the original ID", () => {
+    const original = agent({
+      id: "myagent",
+      sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 0, id: "MyAgent" }],
+    })
+    const draft = {
+      id: "myagent",
+      description: "Reviews changes carefully",
+      model: null,
+      system: "",
+      permissions: [],
+    }
+    const request = buildSaveRequest({ draft, agent: original, snapshot: snapshot() })
+
+    expect(request.originalId).toBe("MyAgent")
+    expect(request.profile.id).toBe("myagent")
+  })
+
   test("save snapshot uses the default target for a new agent", () => {
     const request = buildSaveRequest({
       draft: {
@@ -103,5 +121,30 @@ describe("operation request snapshots", () => {
 
   test("remove snapshot is unavailable when the agent has no target", () => {
     expect(buildRemoveRequest(agent({ target: null }))).toBeNull()
+  })
+
+  test("remove snapshot is unavailable for a built-in without a global override", () => {
+    const builtIn = agent({
+      id: "general",
+      kind: "builtin",
+      builtIn: true,
+      sources: [],
+      sourcePath: null,
+      target: { path: "C:/config/opencode.jsonc", exists: false, hash: null },
+    })
+    expect(buildRemoveRequest(builtIn)).toBeNull()
+  })
+
+  test("remove snapshot is unavailable for an effective-only custom agent", () => {
+    const effectiveOnly = agent({
+      id: "proj",
+      kind: "custom",
+      sources: [],
+      sourcePath: null,
+      target: null,
+      editable: false,
+      readOnlyReason: "This agent has no global JSON or JSONC source; it is defined only by project or system sources.",
+    })
+    expect(buildRemoveRequest(effectiveOnly)).toBeNull()
   })
 })

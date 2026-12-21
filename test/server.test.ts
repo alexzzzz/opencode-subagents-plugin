@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
@@ -215,6 +215,87 @@ describe("server save orchestration", () => {
     expect(config.agents.reviewer?.steps).toBe(6)
   })
 
+  test("edits a differently-cased stored key in place without rewriting the key or references", async () => {
+    const text = `{
+  "permissions": [
+    { "action": "subagent", "resource": "MyAgent", "effect": "allow" },
+  ],
+  "agents": {
+    "MyAgent": {
+      "description": "Old description",
+      "mode": "subagent",
+      "steps": 4,
+    },
+  },
+}
+`
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const snapshot = await f.handlers.snapshot({})
+    const listed = snapshot.agents.find((agent) => agent.id === "myagent")
+    expect(listed?.sources[0]?.id).toBe("MyAgent")
+
+    const result = await f.handlers.save({
+      id: "myagent",
+      originalId: listed?.id ?? "myagent",
+      description: "Updated description",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    const config = readConfigObject(f.jsoncPath) as {
+      permissions: PermissionRule[]
+      agents: Record<string, { description?: string; steps?: number }>
+    }
+    expect(config.agents.MyAgent?.description).toBe("Updated description")
+    expect(config.agents.MyAgent?.steps).toBe(4)
+    expect(config.agents.myagent).toBeUndefined()
+    expect(config.permissions[0]?.resource).toBe("MyAgent")
+    expect(readFileSync(f.jsoncPath, "utf8")).toContain('"MyAgent"')
+  })
+
+  test("renames a differently-cased stored key and updates exact subagent references", async () => {
+    const text = `{
+  "permissions": [
+    { "action": "subagent", "resource": "MyAgent", "effect": "allow" },
+    { "action": "subagent", "resource": "other", "effect": "allow" },
+  ],
+  "agents": {
+    "MyAgent": {
+      "description": "Old description",
+      "mode": "subagent",
+    },
+  },
+}
+`
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const result = await f.handlers.save({
+      id: "critic",
+      originalId: "MyAgent",
+      description: "Critiques",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    const config = readConfigObject(f.jsoncPath) as {
+      permissions: PermissionRule[]
+      agents: Record<string, unknown>
+    }
+    expect(config.agents.MyAgent).toBeUndefined()
+    expect(config.agents.critic).toBeDefined()
+    expect(config.permissions[0]?.resource).toBe("critic")
+    expect(config.permissions[1]?.resource).toBe("other")
+  })
+
   test("renames into visible built-in IDs with their bundled mode", async () => {
     const cases = [
       { from: "general", fromMode: "subagent", to: "plan", expected: "primary" },
@@ -384,6 +465,47 @@ describe("server validation and conflicts", () => {
     expect(existsSync(f.jsoncPath)).toBe(false)
   })
 
+  test("rejects hidden built-in Agent IDs for new profiles and renames", async () => {
+    const empty = await fixture()
+    const created = await empty.handlers.save({
+      id: "summary",
+      originalId: null,
+      description: "Summary override",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: empty.defaultPath,
+      baseHash: null,
+    })
+    expect(created.status).toBe("failed")
+    if (created.status === "failed") {
+      expect(created.stage).toBe("validation")
+      expect(created.message.toLowerCase()).toContain("hidden")
+    }
+    expect(existsSync(empty.jsoncPath)).toBe(false)
+
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    for (const hidden of ["title", "summary", "compaction"]) {
+      const renamed = await f.handlers.save({
+        id: hidden,
+        originalId: "reviewer",
+        description: "Reviews",
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.jsoncPath,
+        baseHash: sha256Text(text),
+      })
+      expect(renamed.status).toBe("failed")
+      if (renamed.status === "failed") {
+        expect(renamed.stage).toBe("validation")
+        expect(renamed.message.toLowerCase()).toContain("hidden")
+      }
+    }
+    expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+  })
+
   test("rejects an invalid or unavailable model", async () => {
     const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
     const f = await fixture({ files: { "opencode.jsonc": text } })
@@ -507,6 +629,88 @@ describe("server validation and conflicts", () => {
     expect(result.expectedHash).toBeNull()
     expect(result.currentHash).toBe(sha256Text(text))
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+  })
+
+  test("retries a sharing violation while reading the default target and then saves", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } }, null, 2) + "\n"
+    const delays: number[] = []
+    let readCalls = 0
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      fileReadOptions: {
+        sleep: async (ms) => {
+          delays.push(ms)
+        },
+        read: async (pathname) => {
+          readCalls++
+          if (readCalls === 1) throw Object.assign(new Error("resource busy"), { code: "EBUSY" })
+          if (readCalls === 2) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" })
+          return readFileSync(pathname)
+        },
+      },
+    })
+    const result = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes docs",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(readCalls).toBe(3)
+    expect(delays).toEqual([50, 100])
+    expect(result.created).toBe(false)
+    expect(f.host.reloadCalls).toBe(1)
+    expect(readFileSync(f.jsoncPath, "utf8")).toContain("Writes docs")
+  })
+
+  test("reports a structured read failure after exhausting target read retries", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const delays: number[] = []
+    let readCalls = 0
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      fileReadOptions: {
+        sleep: async (ms) => {
+          delays.push(ms)
+        },
+        read: async () => {
+          readCalls++
+          throw Object.assign(new Error("sharing violation"), { code: "EPERM" })
+        },
+      },
+    })
+    const result = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes docs",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result).toEqual({
+      status: "failed",
+      path: f.defaultPath,
+      stage: "read",
+      message: `Reading ${f.defaultPath} failed after 5 attempts: EPERM: sharing violation`,
+      win32Error: null,
+      backupPath: null,
+      recoveryRequired: false,
+    })
+    expect(readCalls).toBe(5)
+    expect(delays).toEqual([50, 100, 200, 400])
+    expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+    expect(readdirSync(f.configDir)).toEqual(["opencode.jsonc"])
+    expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
   test("treats an identical save as a no-op without backup or reload", async () => {
@@ -918,6 +1122,124 @@ describe("server read-only states", () => {
       path: f.defaultPath,
       reason: "No global override exists to reset.",
     })
+    const mismatched = await f.handlers.remove({ id: "general", targetPath: f.jsonPath, baseHash: "stale" })
+    expect(mismatched).toEqual({
+      status: "read-only",
+      path: f.jsonPath,
+      reason: "No global override exists to reset.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses removal of an effective-only custom agent with a read-only result", async () => {
+    const f = await fixture({
+      agents: [{ id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false }],
+    })
+
+    const snapshot = await f.handlers.snapshot({})
+    const proj = snapshot.agents.find((agent) => agent.id === "proj")
+    expect(proj?.sources).toEqual([])
+    expect(proj?.target).toBeNull()
+    expect(proj?.editable).toBe(false)
+    expect(proj?.readOnlyReason).toContain("no global JSON or JSONC source")
+
+    const removed = await f.handlers.remove({ id: "proj", targetPath: f.defaultPath, baseHash: null })
+    expect(removed.status).toBe("read-only")
+    if (removed.status === "read-only") {
+      expect(removed.reason).toContain("no global JSON or JSONC source")
+    }
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses resetting a built-in without a global override when the native helper is unavailable", async () => {
+    const f = await fixture({
+      agents: [{ id: "general", description: "General", mode: "subagent", hidden: false }],
+      nativeHelper: null,
+    })
+    const snapshot = await f.handlers.snapshot({})
+    const general = snapshot.agents.find((agent) => agent.id === "general")
+    expect(general?.readOnlyReason).toContain("native ReplaceFileW helper is unavailable")
+
+    const result = await f.handlers.remove({ id: "general", targetPath: f.defaultPath, baseHash: null })
+    expect(result).toEqual({
+      status: "read-only",
+      path: f.defaultPath,
+      reason: "No global override exists to reset.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses resetting a built-in without a global override when the configuration is not writable", async () => {
+    const native = createFakeNativeHelper({ writeError: 5 })
+    const f = await fixture({
+      agents: [{ id: "general", description: "General", mode: "subagent", hidden: false }],
+      nativeHelper: native,
+    })
+    const snapshot = await f.handlers.snapshot({})
+    expect(snapshot.config.writable).toBe(false)
+
+    const result = await f.handlers.remove({ id: "general", targetPath: f.defaultPath, baseHash: null })
+    expect(result).toEqual({
+      status: "read-only",
+      path: f.defaultPath,
+      reason: "No global override exists to reset.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses removal of an effective-only custom agent with the no-global reason when the native helper is unavailable", async () => {
+    const f = await fixture({
+      agents: [{ id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false }],
+      nativeHelper: null,
+    })
+    const snapshot = await f.handlers.snapshot({})
+    const proj = snapshot.agents.find((agent) => agent.id === "proj")
+    expect(proj?.readOnlyReason).toContain("native ReplaceFileW helper is unavailable")
+
+    const removed = await f.handlers.remove({ id: "proj", targetPath: f.defaultPath, baseHash: null })
+    expect(removed).toEqual({
+      status: "read-only",
+      path: f.defaultPath,
+      reason: "This agent has no global JSON or JSONC source; it is defined only by project or system sources.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses removal of an effective-only custom agent with the no-global reason when the configuration has a parse error", async () => {
+    const f = await fixture({
+      files: { "opencode.jsonc": "{ invalid" },
+      agents: [{ id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false }],
+    })
+    const snapshot = await f.handlers.snapshot({})
+    const proj = snapshot.agents.find((agent) => agent.id === "proj")
+    expect(proj?.readOnlyReason).toContain("JSONC parse error")
+
+    const removed = await f.handlers.remove({ id: "proj", targetPath: f.jsoncPath, baseHash: null })
+    expect(removed).toEqual({
+      status: "read-only",
+      path: f.jsoncPath,
+      reason: "This agent has no global JSON or JSONC source; it is defined only by project or system sources.",
+    })
+    expect(readFileSync(f.jsoncPath, "utf8")).toBe("{ invalid")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("keeps a built-in without a global override editable while refusing removal", async () => {
+    const f = await fixture({
+      agents: [{ id: "general", description: "General", mode: "subagent", hidden: false }],
+    })
+
+    const snapshot = await f.handlers.snapshot({})
+    const general = snapshot.agents.find((agent) => agent.id === "general")
+    expect(general?.sources).toEqual([])
+    expect(general?.target).toEqual({ path: f.defaultPath, exists: false, hash: null })
+    expect(general?.editable).toBe(true)
+    expect(general?.readOnlyReason).toBeNull()
   })
 })
 
@@ -1271,6 +1593,31 @@ describe("server persistence failure mapping", () => {
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
+  test("maps an unreadable configuration to a structured read failure", async () => {
+    const f = await fixture({ files: { "opencode.jsonc": '{"agents":{}}' } })
+    rmSync(f.jsoncPath, { force: true })
+    mkdirSync(f.jsoncPath)
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: null,
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: null,
+    })
+
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("read")
+    expect(result.win32Error).toBeNull()
+    expect(result.message).toContain("EISDIR")
+    expect(result.backupPath).toBeNull()
+    expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
   test("maps an external edit during replacement to a conflict", async () => {
     const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
     const native = createFakeNativeHelper({
@@ -1605,6 +1952,73 @@ describe("server reload verification", () => {
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
+  test("confirms a cleared prompt when the effective prompt becomes absent", async () => {
+    const text = JSON.stringify(
+      { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Old prompt" } } },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: (host) =>
+        host.setAgent({
+          id: "reviewer",
+          description: "Reviews",
+          model: null,
+          system: null,
+          mode: "subagent",
+          hidden: false,
+          permissions: [],
+        }),
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.effective?.system).toBeNull()
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("disposes the watcher when save verification throws", async () => {
+    const text = JSON.stringify(
+      { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Old prompt" } } },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming({
+        sleep: async () => {
+          throw new Error("save verification interrupted")
+        },
+      }),
+    })
+    await expect(
+      f.handlers.save({
+        id: "reviewer",
+        originalId: "reviewer",
+        description: "Changed",
+        model: null,
+        system: "Old prompt",
+        permissions: [],
+        targetPath: f.jsoncPath,
+        baseHash: sha256Text(text),
+      }),
+    ).rejects.toThrow("save verification interrupted")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
   test("reports a masked saved warning after an observed event when the effective agent stays stale", async () => {
     const text = JSON.stringify(
       { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Prompt" } } },
@@ -1748,7 +2162,7 @@ describe("server reload verification", () => {
     expect(result.recheck.before.effective?.description).toBe("Reviews")
     expect(f.host.activeEventSubscriptions()).toBe(0)
 
-    const recheck = await f.handlers.recheck({ descriptor: result.recheck })
+    const recheck = await f.handlers.recheck({ agentId: "reviewer" })
     expect(recheck.status).toBe("reload-unconfirmed")
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
@@ -1886,7 +2300,7 @@ describe("server recheck after unconfirmed operations", () => {
     })
     expect(f.host.activeEventSubscriptions()).toBe(0)
 
-    const stale = await f.handlers.recheck({ descriptor: result.recheck })
+    const stale = await f.handlers.recheck({ agentId: "reviewer" })
     expect(stale.status).toBe("reload-unconfirmed")
     if (stale.status === "reload-unconfirmed") {
       expect(stale.path).toBe(result.path)
@@ -1905,7 +2319,7 @@ describe("server recheck after unconfirmed operations", () => {
       hidden: false,
       permissions: [],
     })
-    const confirmed = await f.handlers.recheck({ descriptor: result.recheck })
+    const confirmed = await f.handlers.recheck({ agentId: "reviewer" })
     expect(confirmed.status).toBe("saved")
     if (confirmed.status !== "saved") return
     expect(confirmed.path).toBe(result.path)
@@ -1915,6 +2329,14 @@ describe("server recheck after unconfirmed operations", () => {
     expect(confirmed.effective?.system).toBe("")
     expect(confirmed.effective?.model).toBeNull()
     expect(confirmed.effective?.permissions).toEqual([])
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+
+    const replay = await f.handlers.recheck({ agentId: "reviewer" })
+    expect(replay.status).toBe("failed")
+    if (replay.status === "failed") {
+      expect(replay.stage).toBe("recheck")
+      expect(replay.message).toContain("No unconfirmed operation is recorded")
+    }
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
@@ -1940,7 +2362,7 @@ describe("server recheck after unconfirmed operations", () => {
     expect(result.backupPath).toBeNull()
 
     f.host.setAgent({ id: "writer", description: "Writes docs", model: null, system: null, mode: "subagent", hidden: false, permissions: [] })
-    const confirmed = await f.handlers.recheck({ descriptor: result.recheck })
+    const confirmed = await f.handlers.recheck({ agentId: "writer" })
     expect(confirmed.status).toBe("saved")
     if (confirmed.status !== "saved") return
     expect(confirmed.path).toBe(result.recheck.path)
@@ -1993,12 +2415,12 @@ describe("server recheck after unconfirmed operations", () => {
       removed: true,
     })
 
-    const stale = await f.handlers.recheck({ descriptor: removed.recheck })
+    const stale = await f.handlers.recheck({ agentId: "reviewer" })
     expect(stale.status).toBe("reload-unconfirmed")
     expect(f.host.activeEventSubscriptions()).toBe(0)
 
     f.host.removeAgent("reviewer")
-    const confirmed = await f.handlers.recheck({ descriptor: removed.recheck })
+    const confirmed = await f.handlers.recheck({ agentId: "reviewer" })
     expect(confirmed.status).toBe("saved")
     if (confirmed.status !== "saved") return
     expect(confirmed.path).toBe(f.jsoncPath)
@@ -2058,12 +2480,12 @@ describe("server recheck after unconfirmed operations", () => {
     expect(removed.recheck.hash).toBe(expectedHash)
     expect(removed.recheck.backupPath).toBe(removed.backupPath)
 
-    const stale = await f.handlers.recheck({ descriptor: removed.recheck })
+    const stale = await f.handlers.recheck({ agentId: "general" })
     expect(stale.status).toBe("reload-unconfirmed")
     expect(f.host.activeEventSubscriptions()).toBe(0)
 
     f.host.onReload = null
-    const confirmed = await f.handlers.recheck({ descriptor: removed.recheck })
+    const confirmed = await f.handlers.recheck({ agentId: "general" })
     expect(confirmed.status).toBe("saved")
     if (confirmed.status !== "saved") return
     expect(confirmed.path).toBe(f.jsoncPath)
@@ -2075,7 +2497,7 @@ describe("server recheck after unconfirmed operations", () => {
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
-  test("returns structured failures for invalid recheck descriptors", async () => {
+  test("returns structured failures for invalid recheck input and unrecorded retries", async () => {
     const f = await fixture()
     const saveDescriptor = {
       kind: "save",
@@ -2089,19 +2511,87 @@ describe("server recheck after unconfirmed operations", () => {
     }
     const invalidInputs: unknown[] = [
       {},
-      { descriptor: { ...saveDescriptor, hash: "" } },
-      { descriptor: { ...saveDescriptor, removed: true } },
-      { descriptor: { ...saveDescriptor, kind: "remove" } },
-      { descriptor: { ...saveDescriptor, before: { effective: null } } },
+      { agentId: "" },
+      { agentId: 5 },
+      { descriptor: saveDescriptor },
     ]
     for (const input of invalidInputs) {
       const result = await f.handlers.recheck(input as never)
       expect(result.status).toBe("failed")
       if (result.status !== "failed") continue
       expect(result.stage).toBe("recheck")
-      expect(result.message).toContain("Invalid recheck descriptor")
+      expect(result.message).toContain("Invalid recheck input")
+    }
+    const unrecorded = await f.handlers.recheck({ agentId: "reviewer" })
+    expect(unrecorded.status).toBe("failed")
+    if (unrecorded.status === "failed") {
+      expect(unrecorded.stage).toBe("recheck")
+      expect(unrecorded.message).toContain("No unconfirmed operation is recorded")
     }
     expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("retries the server-recorded operation instead of client-supplied descriptor fields", async () => {
+    const text =
+      JSON.stringify(
+        { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Old prompt" } } },
+        null,
+        2,
+      ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const saved = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+    expect(saved.status).toBe("reload-unconfirmed")
+    if (saved.status !== "reload-unconfirmed") return
+
+    const forged = {
+      kind: "remove",
+      agentId: "reviewer",
+      saved: null,
+      before: { effective: null, owned: null },
+      path: "forged.jsonc",
+      hash: "forged-hash",
+      backupPath: null,
+      removed: true,
+    }
+    const stale = await f.handlers.recheck({ agentId: "reviewer", descriptor: forged } as never)
+    expect(stale.status).toBe("reload-unconfirmed")
+    if (stale.status === "reload-unconfirmed") {
+      expect(stale.path).toBe(saved.recheck.path)
+      expect(stale.hash).toBe(saved.recheck.hash)
+      expect(stale.recheck).toEqual(saved.recheck)
+    }
+
+    f.host.setAgent({
+      id: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: null,
+      mode: "subagent",
+      hidden: false,
+      permissions: [],
+    })
+    const confirmed = await f.handlers.recheck({ agentId: "reviewer", descriptor: forged } as never)
+    expect(confirmed.status).toBe("saved")
+    if (confirmed.status === "saved") {
+      expect(confirmed.path).toBe(saved.recheck.path)
+      expect(confirmed.hash).toBe(saved.recheck.hash)
+      expect(confirmed.backupPath).toBe(saved.recheck.backupPath)
+      expect(confirmed.effective?.system).toBeNull()
+    }
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
@@ -2134,7 +2624,7 @@ describe("server recheck after unconfirmed operations", () => {
     timing.sleep = async () => {
       throw new Error("recheck transport failed")
     }
-    const result = await f.handlers.recheck({ descriptor: saved.recheck })
+    const result = await f.handlers.recheck({ agentId: "reviewer" })
     expect(result.status).toBe("failed")
     if (result.status !== "failed") return
     expect(result.stage).toBe("recheck")

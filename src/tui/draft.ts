@@ -4,14 +4,33 @@ import type { AgentProfile, PermissionRule } from "../types.ts"
 
 export type Draft = AgentProfile
 
+export type ManagerView = "main" | "model" | "permissions" | "confirm" | "save-confirm" | "discard" | "conflict" | "failure"
+export type ManagerFocus = "list" | "id" | "description" | "model" | "system" | "permissions"
+
 export type SaveConfirmation = Readonly<{
   builtInTarget: boolean
   rename: boolean
 }>
 
+/** Removal and reset require an actual global source; a built-in without an override only has a create target. */
+export function canRemoveAgent(agent: AgentState | null): boolean {
+  return agent !== null && agent.sources.length > 0 && agent.target !== null && agent.readOnlyReason === null
+}
+
+export function reloadShortcutEnabled(input: {
+  view: ManagerView
+  focus: ManagerFocus
+  busy: boolean
+  hasUnconfirmedReload: boolean
+}): boolean {
+  if (input.busy) return false
+  if (input.view === "conflict") return true
+  return input.view === "main" && input.focus === "list" && input.hasUnconfirmedReload
+}
+
 export function saveConfirmation(draft: Draft, agent: AgentState | null): SaveConfirmation | null {
   const originalId = ownedAgentID(agent)
-  const rename = originalId !== null && draft.id !== originalId
+  const rename = originalId !== null && draft.id.toLowerCase() !== originalId.toLowerCase()
   const builtInTarget = (originalId === null || rename) && isBuiltinAgentID(draft.id)
   if (!builtInTarget && !rename) return null
   return Object.freeze({ builtInTarget, rename })

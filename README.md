@@ -26,8 +26,8 @@ Restart OpenCode, open the command palette, and run the Subagent Manager command
 
 - Lists built-in and custom agents with their kind, model, rule count, and read-only state.
 - Edits the ID, description, model, system prompt, and ordered permission rules, cycling each rule's effect through `allow`, `ask`, and `deny` while action and resource stay free-form.
-- Creates `opencode.jsonc` when no global source defines the profile ID, including when only `opencode.json` exists, using the native helper's exclusive protected creation so a target that appears first is a conflict and keeps its content untouched.
-- Resets a built-in override, or deletes a custom entry after typing its ID.
+- Creates `opencode.jsonc` for a new profile or a built-in override when no global source defines the profile ID, including when only `opencode.json` exists, using the native helper's exclusive protected creation so a target that appears first is a conflict and keeps its content untouched.
+- Resets a built-in override, or deletes a custom entry after typing its ID. A custom agent that exists only in project or system sources has no global source to edit or delete and is shown read-only.
 - Shows a read-only effective preview that is explicitly an approximation.
 - Publishes an existing file through a same-directory temporary file and `ReplaceFileW`, keeps the last three backups, and verifies content hashes, the DACL, and the host reload. New files are created exclusively with a protected DACL, written and flushed, verified by hash, and never published with a plain filesystem rename.
 
@@ -38,6 +38,7 @@ Save is disabled when any of these holds:
 - The platform is not Windows x64.
 - The native addon is missing, fails its SHA-256 check, or is blocked.
 - The agent is defined by more than one global source, by a Markdown file only, or by a V1-shaped entry.
+- The agent is a custom agent defined only by project or system sources, with no global JSON or JSONC source.
 - The global configuration is not writable by the server process. The check opens an existing target for write without truncating and closes it immediately, or for a missing target creates and immediately removes a unique protected probe file in the target directory through the native helper.
 
 The reason and the target path are shown in the dialog.

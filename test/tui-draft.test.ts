@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import type { SnapshotOutput, SourceRef } from "../src/rpc.ts"
-import { orderedSources, readOnlyReason, saveConfirmation, type Draft } from "../src/tui/draft.ts"
+import {
+  canRemoveAgent,
+  orderedSources,
+  readOnlyReason,
+  reloadShortcutEnabled,
+  saveConfirmation,
+  type Draft,
+  type ManagerFocus,
+  type ManagerView,
+} from "../src/tui/draft.ts"
 import { agentState as agent } from "./helpers/tui.ts"
 
 function snapshot(overrides: Partial<SnapshotOutput["config"]> = {}): SnapshotOutput {
@@ -69,6 +78,15 @@ describe("save confirmation decision", () => {
     expect(saveConfirmation(draft({ id: "general" }), override)).toBeNull()
   })
 
+  test("does not confirm a case-only ID difference as a rename", () => {
+    const stored = agent({
+      id: "myagent",
+      sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 0, id: "MyAgent" }],
+    })
+    expect(saveConfirmation(draft({ id: "myagent" }), stored)).toBeNull()
+    expect(saveConfirmation(draft({ id: "MyAgent" }), stored)).toBeNull()
+  })
+
   test("confirms renaming an existing profile without a built-in target", () => {
     expect(saveConfirmation(draft({ id: "critic" }), agent())).toEqual({ builtInTarget: false, rename: true })
   })
@@ -125,5 +143,67 @@ describe("profile read-only reason", () => {
     expect(readOnlyReason(snapshot({ readOnlyReason: "parse error" }), agent({ readOnlyReason: "Multi-source." }))).toBe(
       "Multi-source.",
     )
+  })
+})
+
+describe("remove action availability", () => {
+  test("allows removal only for an editable agent with a global configuration source", () => {
+    expect(canRemoveAgent(agent())).toBe(true)
+    expect(canRemoveAgent(agent({ sources: [] }))).toBe(false)
+    expect(canRemoveAgent(agent({ target: null }))).toBe(false)
+    expect(canRemoveAgent(agent({ readOnlyReason: "Read-only." }))).toBe(false)
+    expect(canRemoveAgent(null)).toBe(false)
+  })
+
+  test("hides Reset and Delete for a built-in without a global override", () => {
+    const builtIn = agent({
+      id: "general",
+      kind: "builtin",
+      builtIn: true,
+      sources: [],
+      sourcePath: null,
+      target: { path: "C:/config/opencode.jsonc", exists: false, hash: null },
+    })
+    expect(canRemoveAgent(builtIn)).toBe(false)
+  })
+
+  test("hides Delete for an effective-only custom agent with no writable target", () => {
+    const effectiveOnly = agent({
+      id: "proj",
+      kind: "custom",
+      sources: [],
+      sourcePath: null,
+      target: null,
+      editable: false,
+      readOnlyReason: "This agent has no global JSON or JSONC source; it is defined only by project or system sources.",
+    })
+    expect(canRemoveAgent(effectiveOnly)).toBe(false)
+  })
+})
+
+describe("reload shortcut guard", () => {
+  const idle = { view: "main" as ManagerView, focus: "list" as ManagerFocus, busy: false, hasUnconfirmedReload: false }
+
+  test("works in the conflict view and on the main list with an unconfirmed reload", () => {
+    expect(reloadShortcutEnabled({ ...idle, view: "conflict" })).toBe(true)
+    expect(reloadShortcutEnabled({ ...idle, view: "conflict", focus: "id" })).toBe(true)
+    expect(reloadShortcutEnabled({ ...idle, hasUnconfirmedReload: true })).toBe(true)
+  })
+
+  test("does not consume r in any text field, overlay, or other view", () => {
+    expect(reloadShortcutEnabled(idle)).toBe(false)
+    const conflicting: ManagerView[] = ["model", "permissions", "confirm", "save-confirm", "discard", "failure"]
+    for (const view of conflicting) {
+      expect(reloadShortcutEnabled({ ...idle, view, hasUnconfirmedReload: true })).toBe(false)
+    }
+    const nonListFocus: ManagerFocus[] = ["id", "description", "model", "system", "permissions"]
+    for (const focus of nonListFocus) {
+      expect(reloadShortcutEnabled({ ...idle, focus, hasUnconfirmedReload: true })).toBe(false)
+    }
+  })
+
+  test("is disabled while busy", () => {
+    expect(reloadShortcutEnabled({ ...idle, view: "conflict", busy: true })).toBe(false)
+    expect(reloadShortcutEnabled({ ...idle, hasUnconfirmedReload: true, busy: true })).toBe(false)
   })
 })

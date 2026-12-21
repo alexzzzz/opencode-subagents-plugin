@@ -2,7 +2,8 @@ import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { formatModelRef, ownedAgentID, parseModelRef, validateProfile, type ValidationIssue } from "./identity.ts"
-import { sha256File } from "./hash.ts"
+import { FileReadError, readFileWithRetry, type FileReadOptions } from "./file-read.ts"
+import { sha256Bytes } from "./hash.ts"
 import { loadNativeHelper, type LoadedNative, type NativeHelper } from "./native.ts"
 import {
   defaultJSONCPath,
@@ -40,6 +41,7 @@ import {
 import {
   buildSnapshot,
   discoverSources,
+  NO_GLOBAL_SOURCE_REASON,
   ownedEntryFromRecord,
   type DiscoveredSources,
   type EffectiveAgentInput,
@@ -60,6 +62,7 @@ type ModelCatalogEntry = {
 export type ServerPluginDependencies = {
   loadNative?: () => Promise<LoadedNative>
   reloadTiming?: ReloadWaitOptions
+  fileReadOptions?: FileReadOptions
 }
 
 export function createServerPlugin(dependencies: ServerPluginDependencies = {}) {
@@ -75,6 +78,8 @@ export function createServerPlugin(dependencies: ServerPluginDependencies = {}) 
         native: native.status,
         helper: native.helper,
         reloadTiming: dependencies.reloadTiming ?? {},
+        fileReadOptions: dependencies.fileReadOptions ?? {},
+        pendingRechecks: new Map<string, RecheckDescriptor>(),
       }
 
       const registration = await ctx.rpc.register(SubagentManagerRpc, {
@@ -98,6 +103,8 @@ type ManagerState = {
   native: NativeStatus
   helper: NativeHelper | null
   reloadTiming: ReloadWaitOptions
+  fileReadOptions: FileReadOptions
+  pendingRechecks: Map<string, RecheckDescriptor>
 }
 
 async function buildSnapshotFor(ctx: ServerContext, state: ManagerState): Promise<SnapshotOutput> {
@@ -177,12 +184,18 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
     system: input.system,
     permissions: input.permissions,
   }
-  const prepared = await prepareEdit(ctx, state, {
-    profile,
-    originalId: input.originalId,
-    targetPath: input.targetPath,
-    baseHash: input.baseHash,
-  })
+  let prepared: PreparedEdit
+  try {
+    prepared = await prepareEdit(ctx, state, {
+      profile,
+      originalId: input.originalId,
+      targetPath: input.targetPath,
+      baseHash: input.baseHash,
+    })
+  } catch (error) {
+    if (error instanceof FileReadError) return readFailure(input.targetPath, error.message)
+    throw error
+  }
   if (prepared.status !== "ready") return prepared.result
 
   const reloadContext = ctx as unknown as ReloadContext
@@ -195,6 +208,7 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
   }
   return runPersistTransaction(state, reloadContext, {
     kind: "save",
+    agentId: profile.id,
     unchangedEffective: prepared.agent?.effective ?? null,
     persist: (options) =>
       persistProfile(
@@ -239,6 +253,7 @@ type CommittedPersist = Extract<PersistResult, { status: "committed" }>
 
 type PersistTransaction = {
   kind: RecheckDescriptor["kind"]
+  agentId: string
   unchangedEffective: EffectiveAgent | null
   persist(options: Pick<PersistOptions, "native" | "onBeforeWrite">): Promise<PersistResult>
   verify(input: TransactionContext): Promise<VerifyReloadResult>
@@ -273,15 +288,18 @@ async function runPersistTransaction(
     }
     const verified = await transaction.verify({ context: reloadContext, watch: watchHolder.current ?? undefined })
     if (!verified.verified) {
+      const recheck = transaction.recheck(persisted)
+      state.pendingRechecks.set(transaction.agentId.toLowerCase(), recheck)
       return {
         status: "reload-unconfirmed",
         path: persisted.path,
         hash: persisted.hash,
         backupPath: persisted.backupPath,
         message: verified.reason ?? "The host did not confirm the configuration reload.",
-        recheck: transaction.recheck(persisted),
+        recheck,
       }
     }
+    state.pendingRechecks.delete(transaction.agentId.toLowerCase())
     return {
       status: "saved",
       path: persisted.path,
@@ -315,23 +333,18 @@ function recheckFailure(path: string, message: string, backupPath: string | null
   }
 }
 
-function rawRecheckPath(input: unknown): string {
-  if (typeof input !== "object" || input === null || !("descriptor" in input)) return ""
-  const descriptor = (input as { descriptor?: unknown }).descriptor
-  if (typeof descriptor !== "object" || descriptor === null || !("path" in descriptor)) return ""
-  const value = (descriptor as { path?: unknown }).path
-  return typeof value === "string" ? value : ""
-}
-
 async function recheckReload(ctx: ServerContext, state: ManagerState, input: RecheckInput): Promise<RecheckOutput> {
   const parsed = RecheckInputSchema.safeParse(input)
   if (!parsed.success) {
     const detail = parsed.error.issues
-      .map((issue) => `${issue.path.map(String).join(".") || "descriptor"}: ${issue.message}`)
+      .map((issue) => `${issue.path.map(String).join(".") || "input"}: ${issue.message}`)
       .join("; ")
-    return recheckFailure(rawRecheckPath(input), `Invalid recheck descriptor: ${detail}`)
+    return recheckFailure("", `Invalid recheck input: ${detail}`)
   }
-  const descriptor = parsed.data.descriptor
+  const descriptor = state.pendingRechecks.get(parsed.data.agentId.toLowerCase())
+  if (descriptor === undefined) {
+    return recheckFailure("", `No unconfirmed operation is recorded for agent "${parsed.data.agentId}".`)
+  }
   const reloadContext = ctx as unknown as ReloadContext
   let watch: ReloadWatch | null = null
   try {
@@ -364,6 +377,7 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, input: Rec
         recheck: descriptor,
       }
     }
+    state.pendingRechecks.delete(descriptor.agentId.toLowerCase())
     return {
       status: "saved",
       path: descriptor.path,
@@ -382,7 +396,16 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, input: Rec
 }
 
 async function removeProfile(ctx: ServerContext, state: ManagerState, input: RemoveInput): Promise<SaveResult> {
-  const { snapshot, sources } = await buildSnapshotWithSourcesFor(ctx, state)
+  let snapshot: SnapshotOutput
+  let sources: DiscoveredSources
+  try {
+    const current = await buildSnapshotWithSourcesFor(ctx, state)
+    snapshot = current.snapshot
+    sources = current.sources
+  } catch (error) {
+    if (error instanceof FileReadError) return readFailure(input.targetPath, error.message)
+    throw error
+  }
   const agent = snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.id.toLowerCase())
   if (!agent) {
     return {
@@ -393,6 +416,13 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
       win32Error: null,
       backupPath: null,
       recoveryRequired: false,
+    }
+  }
+  if (agent.sources.length === 0) {
+    return {
+      status: "read-only",
+      path: input.targetPath,
+      reason: agent.builtIn ? "No global override exists to reset." : NO_GLOBAL_SOURCE_REASON,
     }
   }
   if (agent.readOnlyReason !== null) return { status: "read-only", path: input.targetPath, reason: agent.readOnlyReason }
@@ -423,13 +453,6 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
       message: "The configuration changed on disk after this edit session started.",
     }
   }
-  if (!agent.multiSource && agent.kind === "builtin") {
-    return {
-      status: "read-only",
-      path: input.targetPath,
-      reason: "No global override exists to reset.",
-    }
-  }
   if (!(await configurationWritable(input.targetPath, state.helper))) {
     return { status: "read-only", path: input.targetPath, reason: "The server configuration is not writable by the server process." }
   }
@@ -439,6 +462,7 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
   const reloadContext = ctx as unknown as ReloadContext
   return runPersistTransaction(state, reloadContext, {
     kind: removalKind,
+    agentId: agent.id,
     unchangedEffective: agent.effective,
     persist: (options) => persistRemove({ targetPath: input.targetPath, baseHash: input.baseHash, id: agent.id }, options),
     verify: ({ context, watch }) =>
@@ -520,7 +544,7 @@ async function prepareEdit(
     if (input.targetPath !== defaultPath) {
       return validationFailure(input.targetPath, "A new profile must be written to the default global JSONC document.")
     }
-    const currentHash = await hashIfExists(defaultPath)
+    const currentHash = await hashIfExists(defaultPath, state.fileReadOptions)
     if (currentHash !== input.baseHash) {
       return {
         status: "not-ready",
@@ -589,15 +613,19 @@ async function prepareEdit(
 function validationFailure(targetPath: string, message: string): PreparedEdit {
   return {
     status: "not-ready",
-    result: {
-      status: "failed",
-      path: targetPath,
-      stage: "validation",
-      message,
-      win32Error: null,
-      backupPath: null,
-      recoveryRequired: false,
-    },
+    result: readFailure(targetPath, message, "validation"),
+  }
+}
+
+function readFailure(path: string, message: string, stage = "read"): SaveResult {
+  return {
+    status: "failed",
+    path,
+    stage,
+    message,
+    win32Error: null,
+    backupPath: null,
+    recoveryRequired: false,
   }
 }
 
@@ -649,10 +677,11 @@ function mapPersistFailure(result: Exclude<Awaited<ReturnType<typeof persistProf
   }
 }
 
-async function hashIfExists(targetPath: string): Promise<string | null> {
-  try {
-    return await sha256File(targetPath)
-  } catch {
-    return null
+async function hashIfExists(targetPath: string, options: FileReadOptions): Promise<string | null> {
+  const result = await readFileWithRetry(targetPath, options)
+  if (!result.ok) {
+    if (result.notFound) return null
+    throw new FileReadError(result.message)
   }
+  return sha256Bytes(result.bytes)
 }

@@ -34,10 +34,20 @@ describe("agent identity", () => {
     expect(isValidNewAgentID("a".repeat(65))).toBe(false)
   })
 
-  test("keeps an existing non-conforming ID editable while unchanged", () => {
+  test("keeps an existing non-conforming ID editable while unchanged, ignoring letter case", () => {
     expect(isExistingAgentIDEditable("Reviewer_Name", "Reviewer_Name")).toBe(true)
+    expect(isExistingAgentIDEditable("reviewer_name", "Reviewer_Name")).toBe(true)
+    expect(isExistingAgentIDEditable("Reviewer_Name", "reviewer_name")).toBe(true)
     expect(isExistingAgentIDEditable("Reviewer_Name", null)).toBe(false)
     expect(isExistingAgentIDEditable("Other_Name", "Reviewer_Name")).toBe(false)
+  })
+
+  test("treats a case-insensitive match to the original ID as unchanged in validation", () => {
+    const unchanged = validateProfile(profile({ id: "reviewer_name" }), { originalId: "Reviewer_Name" })
+    expect(unchanged.some((issue) => issue.field === "id")).toBe(false)
+
+    const renamed = validateProfile(profile({ id: "other_name" }), { originalId: "Reviewer_Name" })
+    expect(renamed.some((issue) => issue.field === "id")).toBe(true)
   })
 
   test("rejects duplicate IDs case-insensitively but allows built-in overrides", () => {
@@ -76,6 +86,21 @@ describe("agent identity", () => {
     const differentEffect = validateProfile(profile({ permissions: [rule, { ...rule, effect: "deny" }] }))
     expect(differentEffect.some((issue) => issue.message.includes("duplicate"))).toBe(false)
     expect(permissionKey(rule)).toBe(permissionKey({ ...rule }))
+  })
+
+  test("rejects hidden built-in Agent IDs for new IDs and renames", () => {
+    for (const hidden of ["title", "summary", "compaction"]) {
+      const created = validateProfile(profile({ id: hidden }), { originalId: null })
+      expect(created.some((issue) => issue.field === "id" && issue.message.toLowerCase().includes("hidden"))).toBe(true)
+
+      const renamed = validateProfile(profile({ id: hidden }), { originalId: "reviewer" })
+      expect(renamed.some((issue) => issue.field === "id" && issue.message.toLowerCase().includes("hidden"))).toBe(true)
+    }
+  })
+
+  test("keeps an unchanged existing hidden ID allowed by validation", () => {
+    const unchanged = validateProfile(profile({ id: "summary" }), { originalId: "summary" })
+    expect(unchanged.some((issue) => issue.field === "id")).toBe(false)
   })
 
   test("maps built-in modes and hidden IDs", () => {

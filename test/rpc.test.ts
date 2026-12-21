@@ -102,22 +102,28 @@ const resetDescriptor: RecheckDescriptor = {
 }
 
 describe("RPC contract", () => {
-  test("parses recheck input with a save, remove, or reset descriptor from the method schema", () => {
-    expect(RecheckInputSchema.parse({ descriptor: saveDescriptor })).toEqual({ descriptor: saveDescriptor })
-    expect(RecheckInputSchema.parse({ descriptor: removeDescriptor })).toEqual({ descriptor: removeDescriptor })
-    expect(RecheckInputSchema.parse({ descriptor: resetDescriptor })).toEqual({ descriptor: resetDescriptor })
+  test("parses recheck input by agent ID from the method schema", () => {
+    expect(RecheckInputSchema.parse({ agentId: "reviewer" })).toEqual({ agentId: "reviewer" })
     expect(SubagentManagerRpc.methods.recheck.input).toBe(RecheckInputSchema)
   })
 
-  test("rejects missing or inconsistent recheck descriptors", () => {
+  test("rejects missing or empty recheck agent IDs", () => {
     expect(RecheckInputSchema.safeParse({}).success).toBe(false)
-    expect(RecheckInputSchema.safeParse({ descriptor: { ...saveDescriptor, hash: "" } }).success).toBe(false)
-    expect(RecheckInputSchema.safeParse({ descriptor: { ...saveDescriptor, removed: true } }).success).toBe(false)
-    expect(RecheckInputSchema.safeParse({ descriptor: { ...saveDescriptor, saved: null } }).success).toBe(false)
-    expect(RecheckInputSchema.safeParse({ descriptor: { ...removeDescriptor, saved: saveDescriptor.saved } }).success).toBe(false)
-    expect(RecheckInputSchema.safeParse({ descriptor: { ...removeDescriptor, removed: false } }).success).toBe(false)
-    expect(RecheckInputSchema.safeParse({ descriptor: { ...resetDescriptor, saved: saveDescriptor.saved } }).success).toBe(false)
-    expect(RecheckInputSchema.safeParse({ descriptor: { ...resetDescriptor, removed: false } }).success).toBe(false)
+    expect(RecheckInputSchema.safeParse({ agentId: "" }).success).toBe(false)
+    expect(RecheckInputSchema.safeParse({ agentId: 5 }).success).toBe(false)
+  })
+
+  test("parses stored recheck descriptors and rejects inconsistent ones", () => {
+    expect(RecheckDescriptorSchema.parse(saveDescriptor)).toEqual(saveDescriptor)
+    expect(RecheckDescriptorSchema.parse(removeDescriptor)).toEqual(removeDescriptor)
+    expect(RecheckDescriptorSchema.parse(resetDescriptor)).toEqual(resetDescriptor)
+    expect(RecheckDescriptorSchema.safeParse({ ...saveDescriptor, hash: "" }).success).toBe(false)
+    expect(RecheckDescriptorSchema.safeParse({ ...saveDescriptor, removed: true }).success).toBe(false)
+    expect(RecheckDescriptorSchema.safeParse({ ...saveDescriptor, saved: null }).success).toBe(false)
+    expect(RecheckDescriptorSchema.safeParse({ ...removeDescriptor, saved: saveDescriptor.saved }).success).toBe(false)
+    expect(RecheckDescriptorSchema.safeParse({ ...removeDescriptor, removed: false }).success).toBe(false)
+    expect(RecheckDescriptorSchema.safeParse({ ...resetDescriptor, saved: saveDescriptor.saved }).success).toBe(false)
+    expect(RecheckDescriptorSchema.safeParse({ ...resetDescriptor, removed: false }).success).toBe(false)
   })
 
   test("accepts every save-result variant", () => {

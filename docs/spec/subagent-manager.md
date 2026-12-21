@@ -98,11 +98,12 @@ OpenCode global configuration can contribute agents from `opencode.json`, `openc
 The manager writes JSONC. It does not create Markdown shadows.
 
 - If exactly one JSON or JSONC source owns the ID, edit that source in place.
-- If no global source defines the ID, create `opencode.jsonc` with the native helper's exclusive, protected creation.
+- If no global source defines the ID, create `opencode.jsonc` with the native helper's exclusive, protected creation when the agent is new or the ID is a visible built-in without a global override.
+- If a custom agent is defined only by project or system sources with no global JSON or JSONC source, show it read-only with the no-global-source reason and block edit, rename, Delete, and Reset.
 - If a Markdown-only source defines the ID, show the agent read-only with a manual migration note.
 - If more than one global source defines the ID, show the agent read-only with the read-only reason, list every contributing source path in precedence order, mark the highest-precedence source, and block edit, rename, Delete, and Reset.
 - If a V1-shaped entry owns the ID, show it read-only with a manual migration note.
-- If a project, system, or managed source supplies a different effective value, the global save still succeeds and the UI shows a warning with the effective result.
+- When a global source owns the ID, if a project, system, or managed source supplies a different effective value, the global save still succeeds and the UI shows a warning with the effective result.
 
 ## UI
 
@@ -201,11 +202,11 @@ Save is one server-side transaction:
 6. Publish the edited document using the path that matches whether the target exists.
 7. Wait for the host configuration reload and verify the effective agent.
 
-Reload verification captures the pre-write effective agent and the pre-write owned entry before persistence, then compares the post-write effective state strictly on every field, including empty, null, cleared, inherited, and permission fields. A field is never skipped because its expected value is empty. An owned non-empty value must match the effective value, an already-inherited field may keep its unchanged inherited value, and a cleared owned value must no longer appear in the effective state. Permission rules compare owned ordered rules while allowing rules appended from lower sources, and removed owned rules must disappear. Clearing a prompt, resetting a model to inherit, or removing all rules without a reload event reports reload unconfirmed rather than saved.
+Reload verification captures the pre-write effective agent and the pre-write owned entry before persistence, then compares the post-write effective state strictly on every field, including empty, null, cleared, inherited, and permission fields. A field is never skipped because its expected value is empty. An owned non-empty value must match the effective value, an already-inherited field may keep its unchanged inherited value, and a cleared owned value must no longer appear in the effective state. A cleared prompt matches an empty or absent effective prompt. Permission rules compare owned ordered rules while allowing rules appended from lower sources, and removed owned rules must disappear unless they were already supplied by a lower source before the save. Clearing a prompt, resetting a model to inherit, or removing all rules without a reload event reports reload unconfirmed rather than saved.
 
 Save verification and removal or reset verification share one waiter that owns the timeout, polling, sleep, settle window, event observation, and result classification. A reload watcher is created only when a committed change needs verification and is disposed on every exit path, including conflict, failure, read-only, unchanged, committed, masked, and unconfirmed outcomes.
 
-Removal and reset verification compares the current effective agent strictly with the pre-removal effective snapshot in every field, including empty and null fields, and also accepts disappearance. A built-in override that differed only in empty or null fields is confirmed when the bundled or lower-precedence agent becomes effective. Stale effective state never confirms a reset.
+Removal and reset verification compares the current effective agent strictly with the pre-removal effective snapshot in every field, including empty and null fields, and also accepts disappearance. A host read error is not disappearance: verification keeps polling until its timeout and reports unconfirmed with the read error, and a failed read never confirms a masked result. A built-in override that differed only in empty or null fields is confirmed when the bundled or lower-precedence agent becomes effective. Stale effective state never confirms a reset.
 
 An existing target is published by creating a protected backup with a non-config suffix, writing a same-directory temporary file with a protected DACL, flushing it, replacing the target with `ReplaceFileW` through the native helper, and verifying the target hash and DACL against the written content and the backup.
 
@@ -227,7 +228,7 @@ A lock, backup, replacement, or exclusive creation failure is a failed save. The
 
 If replacement succeeds but the host does not confirm reload within the bounded timeout, show "saved, reload unconfirmed", keep the backup, and offer retry. Do not roll back automatically because a newer external edit may exist. Clearing a prompt, resetting a model to inherit, or removing all rules with no reload event is unconfirmed rather than saved. No reload event with unchanged effective state remains unconfirmed.
 
-An unconfirmed result carries a recheck descriptor with the operation kind, agent ID, saved intent including owned-field presence, pre-write state snapshot, target path, resulting hash, backup path, and removal marker. The dialog stores the descriptor separately from the editable draft and sends it back unchanged when retry runs. The server validates the descriptor, reruns verification for that exact operation with a fresh watcher, and returns the path, hash, and backup from the descriptor. A save is confirmed against its saved intent, custom-agent removal is confirmed when the agent is gone, and a built-in reset is confirmed against the pre-reset effective state. An RPC failure during retry is caught and shown as a warning or failure screen.
+An unconfirmed result records a recheck descriptor on the server keyed by Agent ID with the operation kind, agent ID, saved intent including owned-field presence, pre-write state snapshot, target path, resulting hash, backup path, and removal marker; the result also returns the descriptor to the dialog. The dialog retries by Agent ID. The server looks up the recorded operation, starts a fresh watcher, reruns verification for that exact operation, and returns the recorded path, hash, and backup. A save is confirmed against its saved intent, custom-agent removal is confirmed when the agent is gone, and a built-in reset is confirmed against the pre-reset effective state. Retry returns a structured failure when no unconfirmed operation is recorded for that Agent ID, never guessing from the current snapshot. An RPC failure during retry is caught and shown as a warning or failure screen.
 
 ### Masking by a higher source
 
@@ -239,6 +240,7 @@ A successful global save remains saved when a project, system, or managed source
 - Preserve comments, trailing commas, indentation, and line endings where practical.
 - A missing target configuration is created directly at its path through exclusive, protected creation. Existing targets use a same-directory temporary file, a protected backup, and `ReplaceFileW`. Plain filesystem rename is not used.
 - Keep a plugin-owned lock file next to the target with a PID and timestamp. Use an exclusive create and a stale-lock recovery path.
+- Read resource-busy or permission errors on a target during save as sharing violations, retry them with 50, 100, 200, and 400 ms delays, and after the retry budget return a structured failed result carrying stage `read` and error details.
 - Keep the last three backups per configuration file. Use names such as `.subagents-<timestamp>.bak`.
 - Keep backups beside the config with the same protection as the target. Never write backups to the repository or logs.
 - Do not write `permissions: []` as a reset. It adds no rules and does not clear inherited rules.
@@ -274,6 +276,7 @@ Save is disabled before any transaction when any of these conditions holds:
 - The platform is not Windows x64.
 - The native helper is unavailable or failed verification.
 - The agent has more than one global source.
+- The agent is a custom agent defined only by project or system sources, with no global JSON or JSONC source. Save, rename, Delete, and Reset are refused with the no-global-source reason.
 - The agent is Markdown-only.
 - The agent is V1-shaped.
 - The server configuration is not writable by the server process.
@@ -311,8 +314,8 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - Reload timeout and unconfirmed state, including cleared prompt, model, and permission fields without a reload event.
 - Strict save and removal verification against pre-write effective state, empty and null reset fields, stale effective state, and masked success after an observed event plus settle window.
 - Reload watcher disposal on conflict, failure, read-only, unchanged, committed, masked, and unconfirmed exits.
-- Recheck after unconfirmed save, custom-agent removal, and built-in reset, descriptor validation failures, and a structured failure when retry verification throws.
-- Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
+- Recheck after unconfirmed save, custom-agent removal, and built-in reset using the operation recorded on the server by Agent ID, structured failures for invalid input and unrecorded retries, and a structured failure when retry verification throws.
+- Read-only states for unsupported platform, missing helper, Markdown-only, V1, multi-source, and effective-only custom agents.
 - Writability probes for a writable existing file, a read-only-attribute file, a Windows DACL-denied file, and a missing target with a writable or unwritable directory.
 
 The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, confirm a built-in collision and rename warning, inspect a multi-source agent, confirm a typed-ID delete, and retry an unconfirmed save, removal, and reset after the host applies the change including a simulated RPC failure. Check the layout at 120 and 80 columns.

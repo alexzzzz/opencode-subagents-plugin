@@ -32,9 +32,10 @@ export function normalizeAgentID(id: string): string {
   return id.trim().toLowerCase()
 }
 
-/** Returns the agent ID only when a global source currently owns its entry. */
-export function ownedAgentID(agent: { id: string; sources: readonly unknown[] } | null): string | null {
-  return agent !== null && agent.sources.length > 0 ? agent.id : null
+/** Returns the exact stored key from the owning source only when a global source owns the entry. */
+export function ownedAgentID(agent: { id: string; sources: readonly { id: string }[] } | null): string | null {
+  if (agent === null || agent.sources.length === 0) return null
+  return agent.sources[agent.sources.length - 1]!.id
 }
 
 export function isValidNewAgentID(id: string): boolean {
@@ -42,7 +43,7 @@ export function isValidNewAgentID(id: string): boolean {
 }
 
 export function isExistingAgentIDEditable(id: string, originalId: string | null): boolean {
-  if (originalId !== null && id === originalId) return true
+  if (originalId !== null && id.toLowerCase() === originalId.toLowerCase()) return true
   return isValidNewAgentID(id)
 }
 
@@ -61,6 +62,7 @@ export function validateProfile(profile: AgentProfile, options: ValidateProfileO
   const issues: ValidationIssue[] = []
   const originalId = options.originalId ?? null
   const id = profile.id
+  const unchangedExisting = originalId !== null && id.toLowerCase() === originalId.toLowerCase()
 
   if (id.trim() === "") {
     issues.push({ field: "id", message: "Agent ID is required." })
@@ -70,6 +72,13 @@ export function validateProfile(profile: AgentProfile, options: ValidateProfileO
     issues.push({
       field: "id",
       message: "Use lower-case kebab-case: a letter first, then letters, digits, or hyphens, at most 64 characters.",
+    })
+  }
+
+  if (!unchangedExisting && isHiddenBuiltinAgentID(id)) {
+    issues.push({
+      field: "id",
+      message: "Hidden built-in Agent IDs (title, summary, compaction) cannot be created or renamed to.",
     })
   }
 
