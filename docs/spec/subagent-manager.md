@@ -201,6 +201,12 @@ Save is one server-side transaction:
 6. Publish the edited document using the path that matches whether the target exists.
 7. Wait for the host configuration reload and verify the effective agent.
 
+Reload verification captures the pre-write effective agent and the pre-write owned entry before persistence, then compares the post-write effective state strictly on every field, including empty, null, cleared, inherited, and permission fields. A field is never skipped because its expected value is empty. An owned non-empty value must match the effective value, an already-inherited field may keep its unchanged inherited value, and a cleared owned value must no longer appear in the effective state. Permission rules compare owned ordered rules while allowing rules appended from lower sources, and removed owned rules must disappear. Clearing a prompt, resetting a model to inherit, or removing all rules without a reload event reports reload unconfirmed rather than saved.
+
+Save verification and removal or reset verification share one waiter that owns the timeout, polling, sleep, settle window, event observation, and result classification. A reload watcher is created only when a committed change needs verification and is disposed on every exit path, including conflict, failure, read-only, unchanged, committed, masked, and unconfirmed outcomes.
+
+Removal and reset verification compares the current effective agent strictly with the pre-removal effective snapshot in every field, including empty and null fields, and also accepts disappearance. A built-in override that differed only in empty or null fields is confirmed when the bundled or lower-precedence agent becomes effective. Stale effective state never confirms a reset.
+
 An existing target is published by creating a protected backup with a non-config suffix, writing a same-directory temporary file with a protected DACL, flushing it, replacing the target with `ReplaceFileW` through the native helper, and verifying the target hash and DACL against the written content and the backup.
 
 A missing target is created directly at its path by the native helper's exclusive protected creation operation (`CREATE_NEW` with a protected DACL), which writes and flushes the content. The server then verifies the resulting target hash. If the target exists when creation is attempted, the save returns a conflict and leaves the external file untouched. A failed attempt removes only output created by that attempt. Plain filesystem rename is never used to publish the new configuration.
@@ -219,11 +225,11 @@ A lock, backup, replacement, or exclusive creation failure is a failed save. The
 
 ### Reload not confirmed
 
-If replacement succeeds but the host does not confirm reload within the bounded timeout, show "saved, reload unconfirmed", keep the backup, and offer retry. Do not roll back automatically because a newer external edit may exist.
+If replacement succeeds but the host does not confirm reload within the bounded timeout, show "saved, reload unconfirmed", keep the backup, and offer retry. Do not roll back automatically because a newer external edit may exist. Clearing a prompt, resetting a model to inherit, or removing all rules with no reload event is unconfirmed rather than saved. No reload event with unchanged effective state remains unconfirmed.
 
 ### Masking by a higher source
 
-A successful global save remains saved when a project, system, or managed source supplies a different effective value. Show a warning and the effective result. Do not undo the global edit.
+A successful global save remains saved when a project, system, or managed source supplies a different effective value. Show a warning and the effective result. Do not undo the global edit. Masked success after an observed reload event plus the settle window is preserved for save, removal, and reset verification.
 
 ## Persistence details
 
@@ -300,7 +306,9 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - Lock acquisition, stale lock recovery, hash conflict, and backup retention.
 - Exclusive creation of a missing configuration, conflict when the target appears before publish, protected DACL and hash verification, and failure cleanup limited to owned output.
 - Native helper creation and replacement on Windows x64, including sharing violations and ACL equality.
-- Reload timeout and unconfirmed state.
+- Reload timeout and unconfirmed state, including cleared prompt, model, and permission fields without a reload event.
+- Strict save and removal verification against pre-write effective state, empty and null reset fields, stale effective state, and masked success after an observed event plus settle window.
+- Reload watcher disposal on conflict, failure, read-only, unchanged, committed, masked, and unconfirmed exits.
 - Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
 - Writability probes for a writable existing file, a read-only-attribute file, a Windows DACL-denied file, and a missing target with a writable or unwritable directory.
 

@@ -11,6 +11,7 @@ import {
 } from "./helpers/server.ts"
 import { listBackups } from "../src/backups.ts"
 import { sha256Text } from "../src/hash.ts"
+import type { ReloadWaitOptions } from "../src/reload.ts"
 import type { PermissionRule } from "../src/types.ts"
 
 const fixtures: ServerFixture[] = []
@@ -54,6 +55,20 @@ async function fixture(options: Parameters<typeof createServerFixture>[0] = {}):
   const value = await createServerFixture(options)
   fixtures.push(value)
   return value
+}
+
+function fastReloadTiming(overrides: Partial<ReloadWaitOptions> = {}): ReloadWaitOptions {
+  let now = 0
+  return {
+    timeoutMs: 100,
+    pollMs: 10,
+    settleMs: 30,
+    now: () => now,
+    sleep: async (ms: number) => {
+      now += ms
+    },
+    ...overrides,
+  }
 }
 
 afterEach(async () => {
@@ -469,6 +484,8 @@ describe("server validation and conflicts", () => {
       message: "The configuration changed on disk after this edit session started.",
     })
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+    expect(f.host.eventSubscriptions).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
   test("returns conflict when creating a profile but the default document already exists", async () => {
@@ -745,6 +762,7 @@ describe("server read-only states", () => {
 
     const removed = await f.handlers.remove({ id: "reviewer", targetPath: f.jsoncPath, baseHash: sha256Text(text) })
     expect(removed.status).toBe("read-only")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
   })
 
@@ -1063,6 +1081,7 @@ describe("server remove orchestration", () => {
     expect(result.backupPath).not.toBeNull()
     expect(readConfigObject(f.jsoncPath)).toEqual({ agents: {} })
     expect(f.host.reloadCalls).toBe(1)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
   test("rejects a remove with a changed target path or base hash", async () => {
@@ -1089,6 +1108,7 @@ describe("server remove orchestration", () => {
       expect(missing.stage).toBe("validation")
       expect(missing.message).toBe('Agent "nobody" was not found.')
     }
+    expect(f.host.activeEventSubscriptions()).toBe(0)
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
   })
 })
@@ -1158,6 +1178,7 @@ describe("server persistence failure mapping", () => {
     expect(existsSync(f.jsoncPath)).toBe(false)
     expect(readdirSync(f.configDir)).toEqual([])
     expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
   test("maps an external edit during replacement to a conflict", async () => {
@@ -1186,6 +1207,7 @@ describe("server persistence failure mapping", () => {
       message: "The configuration changed on disk after this edit session started.",
     })
     expect(readFileSync(f.jsoncPath, "utf8")).toBe("external edit")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
   test("maps a protected temporary-file failure", async () => {
@@ -1212,6 +1234,7 @@ describe("server persistence failure mapping", () => {
     expect(result.message).toBe("Protected temporary file creation failed with Win32 error 5.")
     expect(native.writeAttempts).toBe(1)
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
   test("maps a permanent replacement failure", async () => {
@@ -1237,6 +1260,7 @@ describe("server persistence failure mapping", () => {
     expect(result.recoveryRequired).toBe(false)
     expect(native.attempts).toBe(1)
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
   test("retries a sharing violation through the native helper and then commits", async () => {
@@ -1350,5 +1374,318 @@ describe("server persistence failure mapping", () => {
     expect(result.stage).toBe("verify")
     expect(result.recoveryRequired).toBe(true)
     expect(result.message).toBe("DACL comparison failed with Win32 error 5.")
+  })
+})
+
+describe("server reload verification", () => {
+  test("reports reload-unconfirmed when a cleared prompt has not been applied without an event", async () => {
+    const text = JSON.stringify(
+      { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Old prompt" } } },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("reload-unconfirmed")
+    if (result.status === "reload-unconfirmed") {
+      expect(result.message).toContain("did not confirm")
+      expect(result.backupPath).not.toBeNull()
+    }
+    expect(f.host.reloadCalls).toBe(1)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("reports reload-unconfirmed when resetting a model to inherit leaves the old model effective", async () => {
+    const text = JSON.stringify(
+      {
+        agents: {
+          reviewer: {
+            description: "Reviews",
+            mode: "subagent",
+            model: "anthropic/claude",
+            system: "Prompt",
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "Prompt",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("reload-unconfirmed")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("reports reload-unconfirmed when removing all rules leaves the old rules effective", async () => {
+    const text = JSON.stringify(
+      {
+        agents: {
+          reviewer: {
+            description: "Reviews",
+            mode: "subagent",
+            permissions: [{ action: "edit", resource: "*", effect: "ask" }],
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("reload-unconfirmed")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("confirms cleared prompt, model, and rules when the reload applies them", async () => {
+    const text = JSON.stringify(
+      {
+        agents: {
+          reviewer: {
+            description: "Reviews",
+            mode: "subagent",
+            model: "anthropic/claude",
+            system: "Old prompt",
+            permissions: [{ action: "edit", resource: "*", effect: "ask" }],
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.masked).toBe(false)
+    expect(result.effective?.model).toBeNull()
+    expect(result.effective?.system).toBe("")
+    expect(result.effective?.permissions).toEqual([])
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("reports a masked saved warning after an observed event when the effective agent stays stale", async () => {
+    const text = JSON.stringify(
+      { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Prompt" } } },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      emitReloadEvent: true,
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Changed",
+      model: null,
+      system: "Prompt",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.masked).toBe(true)
+    expect(result.warning).toContain("higher-precedence")
+    expect(result.effective?.description).toBe("Reviews")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("confirms a built-in reset when the bundled agent differs only in empty or null fields", async () => {
+    const text = JSON.stringify(
+      {
+        agents: {
+          general: {
+            description: "General",
+            mode: "subagent",
+            system: "",
+            model: null,
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        {
+          id: "general",
+          description: "General",
+          mode: "subagent",
+          hidden: false,
+          system: "Bundled prompt",
+          model: { providerID: "anthropic", id: "claude" },
+          permissions: [],
+        },
+      ],
+    })
+    const result = await f.handlers.remove({
+      id: "general",
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.masked).toBe(false)
+    expect(result.effective?.system).toBe("Bundled prompt")
+    expect(result.effective?.model).toBe("anthropic/claude")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("reports reload-unconfirmed when a built-in reset leaves stale effective state", async () => {
+    const text = JSON.stringify(
+      {
+        agents: {
+          general: {
+            description: "General",
+            mode: "subagent",
+            system: "",
+            model: null,
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        {
+          id: "general",
+          description: "General",
+          mode: "subagent",
+          hidden: false,
+          system: "Bundled prompt",
+          model: { providerID: "anthropic", id: "claude" },
+          permissions: [],
+        },
+      ],
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.remove({
+      id: "general",
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("reload-unconfirmed")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("reports a masked removal warning after an observed event when stale state remains", async () => {
+    const text = JSON.stringify(
+      {
+        agents: {
+          general: {
+            description: "General",
+            mode: "subagent",
+            system: "",
+            model: null,
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        {
+          id: "general",
+          description: "General",
+          mode: "subagent",
+          hidden: false,
+          system: "Bundled prompt",
+          model: { providerID: "anthropic", id: "claude" },
+          permissions: [],
+        },
+      ],
+      emitReloadEvent: true,
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.remove({
+      id: "general",
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.masked).toBe(true)
+    expect(result.warning).toContain("higher-precedence")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("disposes the watcher when a removal fails after commit begins", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const native = createFakeNativeHelper({ script: [5] })
+    const f = await fixture({ files: { "opencode.jsonc": text }, nativeHelper: native })
+    const result = await f.handlers.remove({
+      id: "reviewer",
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("failed")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 })
