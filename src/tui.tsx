@@ -14,6 +14,7 @@ import {
   issueFor,
   localIssues,
   orderedSources,
+  readOnlyBannerPath,
   readOnlyReason,
   reloadShortcutEnabled,
   saveConfirmation,
@@ -34,6 +35,16 @@ import {
   type RuleComposer,
 } from "./tui/permissions.ts"
 import { buildRemoveRequest, buildSaveRequest, type OperationRequest } from "./tui/operation.ts"
+import {
+  errorMessage,
+  failureHint as failureHintFor,
+  failureSaveRetryEnabled,
+  failureTitle,
+  loadRetryOnClose,
+  recordFailure,
+  recordResultFailure,
+  type FailedOperation,
+} from "./tui/failure.ts"
 
 type Focus = ManagerFocus
 type View = ManagerView
@@ -98,7 +109,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   const [listOffset, setListOffset] = createSignal(0)
   const [confirmText, setConfirmText] = createSignal("")
   const [conflictMessage, setConflictMessage] = createSignal<string | null>(null)
-  const [failureMessage, setFailureMessage] = createSignal<string | null>(null)
+  const [failure, setFailure] = createSignal<FailedOperation | null>(null)
   const [unconfirmedDescriptor, setUnconfirmedDescriptor] = createSignal<RecheckDescriptor | null>(null)
   const [modelSearch, setModelSearch] = createSignal("")
   const [modelIndex, setModelIndex] = createSignal(0)
@@ -134,6 +145,10 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     const snap = snapshot()
     return snap ? readOnlyReason(snap, selectedAgent()) : null
   })
+  const readOnlyPath = createMemo(() => {
+    const snap = snapshot()
+    return snap ? readOnlyBannerPath(snap, selectedAgent()) : null
+  })
   const pendingConfirmation = createMemo(() => saveConfirmation(draft(), selectedAgent()))
   const displayedSources = createMemo(() => {
     const agent = selectedAgent()
@@ -142,13 +157,8 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   const canSave = createMemo(
     () => snapshot() !== null && mode() === "edit" && !busy() && readOnly() === null && issues().length === 0 && dirty(),
   )
-  const canRetryFromFailure = createMemo(() => view() === "failure" && canSave())
-  const failureHint = createMemo(() => {
-    const base = "The target was left unchanged or is recoverable from its protected backup."
-    if (canRetryFromFailure()) return `${base} Press Ctrl+S to retry after fixing the cause, or Esc to close this message.`
-    if (busy()) return base
-    return `${base} Press Esc to close this message.`
-  })
+  const canRetryFromFailure = createMemo(() => view() === "failure" && failureSaveRetryEnabled(failure(), canSave()))
+  const failureHint = createMemo(() => failureHintFor(failure(), { retrySave: canRetryFromFailure(), busy: busy() }))
   const visibleAgents = createMemo(() => agents().slice(listOffset(), listOffset() + listRows()))
   const visibleRules = createMemo(() => permRules().slice(permOffset(), permOffset() + permissionRows()))
   const modelOptions = createMemo(() => buildModelOptions(models(), modelSearch()))
@@ -212,11 +222,6 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   function newAgent() {
     const snap = snapshot()
     if (!snap) return
-    const reason = readOnlyReason(snap, null)
-    if (reason !== null) {
-      setStatus(reason)
-      return
-    }
     const next = { ...emptyDraft(), id: defaultDraftID(snap) }
     setSelectedID(null)
     setDraft(next)
@@ -347,6 +352,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     const request = buildRemoveRequest(agent)
     if (request === null) return
     setBusy(true)
+    setFailure(null)
     setStatus("Removing…")
     try {
       const result = await rpc.remove({
@@ -356,7 +362,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       })
       handleResult(result, request)
     } catch (error) {
-      setFailureMessage(error instanceof Error ? error.message : String(error))
+      setFailure(recordFailure("remove", errorMessage(error), request.targetPath))
       setView("failure")
     } finally {
       setBusy(false)
@@ -390,6 +396,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     if (!snap) return
     const request = buildSaveRequest({ draft: draft(), agent: selectedAgent(), snapshot: snap })
     setBusy(true)
+    setFailure(null)
     setStatus("Saving…")
     try {
       const result = await rpc.save({
@@ -400,7 +407,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       })
       handleResult(result, request)
     } catch (error) {
-      setFailureMessage(error instanceof Error ? error.message : String(error))
+      setFailure(recordFailure("save", errorMessage(error), request.targetPath))
       setView("failure")
     } finally {
       setBusy(false)
@@ -429,7 +436,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       return
     }
     if (result.status === "read-only") {
-      setFailureMessage(result.reason)
+      setFailure(recordResultFailure(request.kind, result, request.targetPath))
       setView("failure")
       return
     }
@@ -445,7 +452,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       setView("main")
       return
     }
-    setFailureMessage(`${result.stage}: ${result.message}`)
+    setFailure(recordResultFailure(request.kind, result, request.targetPath))
     setView("failure")
   }
 
@@ -454,7 +461,9 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     const descriptor = unconfirmedDescriptor()
     if (descriptor === null) return
     setBusy(true)
+    setFailure(null)
     setStatus("Rechecking reload…")
+    const kind = descriptor.kind === "save" ? "save" : "remove"
     try {
       const result = await rpc.recheck({ agentId: descriptor.agentId })
       if (result.status === "saved") {
@@ -470,18 +479,12 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       } else if (result.status === "reload-unconfirmed") {
         setStatus(result.message)
         context.ui.toast.show({ title: "Subagent Manager", message: result.message, variant: "warning" })
-      } else if (result.status === "conflict") {
-        setFailureMessage(result.message)
-        setView("failure")
-      } else if (result.status === "read-only") {
-        setFailureMessage(result.reason)
-        setView("failure")
       } else {
-        setFailureMessage(`${result.stage}: ${result.message}`)
+        setFailure(recordResultFailure(kind, result, descriptor.path))
         setView("failure")
       }
     } catch (error) {
-      setFailureMessage(error instanceof Error ? error.message : String(error))
+      setFailure(recordFailure(kind, errorMessage(error), descriptor.path))
       setView("failure")
     } finally {
       setBusy(false)
@@ -489,6 +492,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   }
 
   async function refresh(selectID: string | null = selectedID()) {
+    setFailure(null)
     try {
       const location = context.location ?? context.data.location.default()
       await context.data.location.model.sync(location)
@@ -508,7 +512,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
         setBaseline(emptyDraft())
       }
     } catch (error) {
-      setFailureMessage(error instanceof Error ? error.message : String(error))
+      setFailure(recordFailure("load", errorMessage(error)))
       setView("failure")
     }
   }
@@ -541,7 +545,13 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       return
     }
     if (view() === "failure") {
+      const failed = failure()
       setView("main")
+      if (loadRetryOnClose(failed)) {
+        void refresh(selectedID())
+      } else {
+        setFailure(null)
+      }
       return
     }
     if (mode() === "edit" && dirty()) {
@@ -583,15 +593,19 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   function reloadAfterConflict() {
     setConflictMessage(null)
     setView("main")
-    setStatus("Draft discarded; loaded the current configuration.")
     void refresh(selectedID()).then(() => {
+      if (view() === "failure") return
       const agent = selectedAgent()
       if (agent) {
         setDraft(draftFromAgent(agent))
         setBaseline(draftFromAgent(agent))
+      } else {
+        setDraft(emptyDraft())
+        setBaseline(emptyDraft())
       }
       setMode("browse")
       setFocus("list")
+      setStatus("Draft discarded; loaded the current configuration.")
     })
   }
 
@@ -944,7 +958,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       if (view() === "failure") {
         const keys: string[] = []
         if (canRetryFromFailure()) keys.push("Ctrl+S retry save")
-        keys.push("Esc close message")
+        keys.push(failure()?.kind === "load" ? "Esc retry load" : "Esc close message")
         return keys.join(" · ")
       }
       if (focus() === "list") return narrow() ? "↑↓ · Enter · n · Esc" : "↑↓ move · Enter open · n new · Esc close"
@@ -971,9 +985,18 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     return (
       <box flexDirection="column" flexGrow={1} gap={1}>
         <Show when={readonly !== null && (mode() === "edit" || agent !== null)}>
-          <text fg={colors.warning} wrapMode="word">
-            Read-only: {readonly}
-          </text>
+          <box flexDirection="column" gap={0}>
+            <text fg={colors.warning} wrapMode="word">
+              Read-only: {readonly}
+            </text>
+            <Show when={readOnlyPath()}>
+              {(path: () => string) => (
+                <text fg={colors.muted} wrapMode="word">
+                  Path: {path()}
+                </text>
+              )}
+            </Show>
+          </box>
         </Show>
         <Show when={displayedSources().length > 0}>
           <Field label="Sources (precedence order, lowest to highest)">
@@ -1383,10 +1406,17 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
         </Show>
 
         <Show when={view() === "failure"}>
-          <text fg={colors.error}>Save failed</text>
+          <text fg={colors.error}>{failureTitle(failure())}</text>
           <text fg={colors.text} wrapMode="word">
-            {failureMessage()}
+            {failure()?.message ?? ""}
           </text>
+          <Show when={failure()?.targetPath}>
+            {(path: () => string) => (
+              <text fg={colors.muted} wrapMode="word">
+                Target: {path()}
+              </text>
+            )}
+          </Show>
           <text fg={colors.muted} wrapMode="word">
             {failureHint()}
           </text>

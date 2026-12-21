@@ -1,4 +1,4 @@
-import { isBuiltinAgentID, ownedAgentID, validateProfile, type ValidationIssue } from "../identity.ts"
+import { existingAgentIDs, isBuiltinAgentID, ownedAgentID, validateProfile, type ValidationIssue } from "../identity.ts"
 import type { AgentState, SnapshotOutput, SourceRef } from "../rpc.ts"
 import type { AgentProfile, PermissionRule } from "../types.ts"
 
@@ -52,7 +52,7 @@ export function emptyDraft(): Draft {
 
 export function draftFromAgent(agent: AgentState): Draft {
   return {
-    id: agent.id,
+    id: ownedAgentID(agent) ?? agent.id,
     description: agent.description,
     model: agent.model,
     system: agent.system,
@@ -87,14 +87,25 @@ export function readOnlyReason(snapshot: SnapshotOutput, agent: AgentState | nul
   return null
 }
 
+export function readOnlyBannerPath(snapshot: SnapshotOutput, agent: AgentState | null): string | null {
+  if (agent === null) return snapshot.config.defaultPath
+  const path = agent.target?.path ?? agent.sourcePath ?? null
+  if (path !== null) return path
+  // The host agent list exposes no source path for effective-only agents, so
+  // name the source kind instead of omitting the banner's path line.
+  if (agent.sources.length === 0 && agent.effective !== null) return "project or system configuration (no global source)"
+  return null
+}
+
 export function localIssues(
   draft: Draft,
   agent: AgentState | null,
   snapshot: SnapshotOutput,
   availableModels: ReadonlySet<string>,
 ): ValidationIssue[] {
-  const originalId = ownedAgentID(agent)
-  const existingIDs = snapshot.agents.flatMap((candidate) => candidate.sources.map((source) => source.id))
+  // An effective-only agent has no owned global key, but its own listed ID is not a duplicate of itself.
+  const originalId = ownedAgentID(agent) ?? agent?.id ?? null
+  const existingIDs = existingAgentIDs(snapshot.agents)
   const issues = validateProfile(draft, { originalId, existingIDs })
   if (draft.model !== null && !availableModels.has(draft.model)) {
     issues.push({

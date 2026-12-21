@@ -263,6 +263,80 @@ describe("save reload verification", () => {
     expect(result.verified).toBe(false)
   })
 
+  test("confirms an inherited-equal model reset after an observed reload event and the settle window", async () => {
+    const ctx = context(effective({ model: "anthropic/claude" }))
+    const watch = watchReload(ctx)
+    ctx.trigger()
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: { ...saved, model: null },
+      before: before({
+        owned: owned({ model: "anthropic/claude" }),
+        effective: effective({ description: "Old description", model: "anthropic/claude", system: "Old prompt", permissions: [oldRule] }),
+      }),
+      watch,
+      timeoutMs: 100,
+      pollMs: 10,
+      settleMs: 30,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(true)
+    expect(result.masked).toBe(false)
+    expect(result.reason).toBeNull()
+    expect(result.eventObserved).toBe(true)
+    expect(ctx.activeSubscriptions()).toBe(0)
+  })
+
+  test("reports an inherited-equal model reset as unconfirmed without an observed reload event", async () => {
+    const ctx = context(effective({ model: "anthropic/claude" }))
+    const watch = watchReload(ctx)
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: { ...saved, model: null },
+      before: before({
+        owned: owned({ model: "anthropic/claude" }),
+        effective: effective({ description: "Old description", model: "anthropic/claude", system: "Old prompt", permissions: [oldRule] }),
+      }),
+      watch,
+      timeoutMs: 100,
+      pollMs: 10,
+      settleMs: 30,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(false)
+    expect(result.masked).toBe(false)
+    expect(result.eventObserved).toBe(false)
+    expect(result.reason).toContain("did not confirm")
+    expect(ctx.activeSubscriptions()).toBe(0)
+  })
+
+  test("treats a model reset to inherit with a different effective model as masked after an observed event", async () => {
+    const ctx = context(effective({ model: "openai/gpt" }))
+    const watch = watchReload(ctx)
+    ctx.trigger()
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: { ...saved, model: null },
+      before: before({
+        owned: owned({ model: "anthropic/claude" }),
+        effective: effective({ description: "Old description", model: "anthropic/claude", system: "Old prompt", permissions: [oldRule] }),
+      }),
+      watch,
+      timeoutMs: 100,
+      pollMs: 10,
+      settleMs: 30,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(true)
+    expect(result.masked).toBe(true)
+    expect(result.reason).toContain("differs")
+    expect(result.eventObserved).toBe(true)
+    expect(ctx.activeSubscriptions()).toBe(0)
+  })
+
   test("confirms a model reset to inherit when the old model clears", async () => {
     const ctx = context(effective({ model: null }))
     const result = await verifyReload({

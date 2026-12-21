@@ -38,12 +38,39 @@ export function ownedAgentID(agent: { id: string; sources: readonly { id: string
   return agent.sources[agent.sources.length - 1]!.id
 }
 
+/**
+ * Existing Agent IDs shared by dialog and server validation: every global source key contributes,
+ * and a non-built-in effective agent without a global source (project or system only) still owns its ID.
+ */
+export function existingAgentIDs(
+  agents: readonly { id: string; builtIn: boolean; sources: readonly { id: string }[] }[],
+): string[] {
+  return agents.flatMap((agent) =>
+    agent.sources.length > 0
+      ? agent.sources.map((source) => source.id)
+      : agent.builtIn
+        ? []
+        : [agent.id],
+  )
+}
+
 export function isValidNewAgentID(id: string): boolean {
   return id.length <= MAX_AGENT_ID_LENGTH && AGENT_ID_PATTERN.test(id)
 }
 
+export function isCaseOnlyAgentIDChange(id: string, originalId: string | null): boolean {
+  return originalId !== null && id !== originalId && id.toLowerCase() === originalId.toLowerCase()
+}
+
+export function caseOnlyAgentIDMessage(originalId: string): string {
+  return `Agent IDs are case-insensitive. Keep the stored casing "${originalId}" or choose a different Agent ID.`
+}
+
+export const DUPLICATE_AGENT_ID_MESSAGE = "An agent with this ID already exists."
+
 export function isExistingAgentIDEditable(id: string, originalId: string | null): boolean {
-  if (originalId !== null && id.toLowerCase() === originalId.toLowerCase()) return true
+  if (originalId !== null && id === originalId) return true
+  if (isCaseOnlyAgentIDChange(id, originalId)) return false
   return isValidNewAgentID(id)
 }
 
@@ -54,7 +81,7 @@ export type ValidationIssue = {
 
 export type ValidateProfileOptions = {
   originalId?: string | null
-  /** IDs already owned by a global configuration source. */
+  /** IDs already taken in the snapshot, including effective-only project or system agents. */
   existingIDs?: readonly string[]
 }
 
@@ -62,12 +89,14 @@ export function validateProfile(profile: AgentProfile, options: ValidateProfileO
   const issues: ValidationIssue[] = []
   const originalId = options.originalId ?? null
   const id = profile.id
-  const unchangedExisting = originalId !== null && id.toLowerCase() === originalId.toLowerCase()
+  const unchangedExisting = originalId !== null && id === originalId
 
   if (id.trim() === "") {
     issues.push({ field: "id", message: "Agent ID is required." })
   } else if (id !== id.trim()) {
     issues.push({ field: "id", message: "Agent ID must not start or end with whitespace." })
+  } else if (isCaseOnlyAgentIDChange(id, originalId)) {
+    issues.push({ field: "id", message: caseOnlyAgentIDMessage(originalId!) })
   } else if (!isExistingAgentIDEditable(id, originalId)) {
     issues.push({
       field: "id",
@@ -86,7 +115,7 @@ export function validateProfile(profile: AgentProfile, options: ValidateProfileO
     (existing) => normalizeAgentID(existing) === normalizeAgentID(id) && normalizeAgentID(existing) !== normalizeAgentID(originalId ?? ""),
   )
   if (duplicate) {
-    issues.push({ field: "id", message: "An agent with this ID already exists." })
+    issues.push({ field: "id", message: DUPLICATE_AGENT_ID_MESSAGE })
   }
 
   if (profile.description.trim() === "") {

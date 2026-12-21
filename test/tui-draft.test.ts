@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import type { SnapshotOutput, SourceRef } from "../src/rpc.ts"
+import type { AgentState, SnapshotOutput, SourceRef } from "../src/rpc.ts"
+import { NO_GLOBAL_SOURCE_REASON } from "../src/sources.ts"
 import {
   canRemoveAgent,
+  draftFromAgent,
+  issueFor,
+  localIssues,
   orderedSources,
+  readOnlyBannerPath,
   readOnlyReason,
   reloadShortcutEnabled,
   saveConfirmation,
@@ -47,6 +52,52 @@ const source = (path: string, precedence: number, format: SourceRef["format"] = 
   precedence,
   id: "reviewer",
 })
+
+function writableSnapshot(agents: SnapshotOutput["agents"]): SnapshotOutput {
+  const snap = snapshot({ writable: true, readOnlyReason: null })
+  snap.agents = agents
+  return snap
+}
+
+function effectiveOnlyAgent(id: string) {
+  return agent({
+    id,
+    description: "Project agent",
+    model: null,
+    system: "",
+    inheritedSystem: "Project prompt",
+    permissions: [],
+    sources: [],
+    sourcePath: null,
+    target: null,
+    editable: false,
+    readOnlyReason: NO_GLOBAL_SOURCE_REASON,
+    effective: {
+      id,
+      description: "Project agent",
+      model: null,
+      system: "Project prompt",
+      mode: "subagent",
+      hidden: false,
+      permissions: [],
+    },
+  })
+}
+
+function builtInWithoutGlobalSource(id: string) {
+  return agent({
+    id,
+    description: "",
+    model: null,
+    system: "",
+    permissions: [],
+    kind: "builtin",
+    builtIn: true,
+    sources: [],
+    sourcePath: null,
+    target: { path: "C:/config/opencode.jsonc", exists: false, hash: null },
+  })
+}
 
 describe("save confirmation decision", () => {
   test("does not confirm a new custom profile", () => {
@@ -143,6 +194,128 @@ describe("profile read-only reason", () => {
     expect(readOnlyReason(snapshot({ readOnlyReason: "parse error" }), agent({ readOnlyReason: "Multi-source." }))).toBe(
       "Multi-source.",
     )
+  })
+})
+
+describe("read-only banner path selection", () => {
+  test("uses the selected agent's global target path", () => {
+    const selected = agent({ target: { path: "C:/config/opencode.json", exists: true, hash: "hash-1" } })
+    expect(readOnlyBannerPath(snapshot(), selected)).toBe("C:/config/opencode.json")
+  })
+
+  test("uses the source path for a read-only agent with no global target", () => {
+    const sourceOnly = agent({
+      target: null,
+      sourcePath: "C:/config/agents/reviewer.md",
+      sources: [{ path: "C:/config/agents/reviewer.md", format: "markdown", precedence: 0, id: "reviewer" }],
+      markdownOnly: true,
+      editable: false,
+      readOnlyReason: "This agent is defined by a global Markdown file. Migrate it to JSONC before editing.",
+    })
+    expect(readOnlyBannerPath(snapshot(), sourceOnly)).toBe("C:/config/agents/reviewer.md")
+  })
+
+  test("states the project or system source kind for an effective-only agent whose path the host does not expose", () => {
+    const proj = effectiveOnlyAgent("proj")
+    expect(readOnlyBannerPath(writableSnapshot([proj]), proj)).toBe("project or system configuration (no global source)")
+  })
+
+  test("uses the default global JSONC target path for a new profile", () => {
+    expect(readOnlyBannerPath(snapshot(), null)).toBe("C:/config/opencode.jsonc")
+  })
+})
+
+describe("local draft validation for Agent IDs", () => {
+  const noModels = new Set<string>()
+  const storedAgent = (id: string, storedKey: string): AgentState =>
+    agent({
+      id,
+      sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 0, id: storedKey }],
+    })
+  const editableSnapshot = (agents: AgentState[]): SnapshotOutput => ({
+    ...snapshot({ writable: true, readOnlyReason: null }),
+    agents,
+  })
+  const helper = storedAgent("helper", "helper")
+  const legacy = storedAgent("myagent", "MyAgent")
+
+  test("rejects a case-only change of a conforming stored ID with a clear message", () => {
+    const issues = localIssues(draft({ id: "Helper" }), helper, editableSnapshot([helper]), noModels)
+    expect(issueFor(issues, "id")).toBe(
+      'Agent IDs are case-insensitive. Keep the stored casing "helper" or choose a different Agent ID.',
+    )
+  })
+
+  test("seeds a non-conforming stored ID exactly so it stays editable", () => {
+    const seeded = draftFromAgent(legacy)
+    expect(seeded.id).toBe("MyAgent")
+    expect(issueFor(localIssues(seeded, legacy, editableSnapshot([legacy]), noModels), "id")).toBeNull()
+
+    const changed = { ...seeded, description: "Updated description" }
+    expect(issueFor(localIssues(changed, legacy, editableSnapshot([legacy]), noModels), "id")).toBeNull()
+  })
+
+  test("rejects a case-only change of a non-conforming stored ID", () => {
+    const issues = localIssues(draft({ id: "myagent" }), legacy, editableSnapshot([legacy]), noModels)
+    expect(issueFor(issues, "id")).toBe(
+      'Agent IDs are case-insensitive. Keep the stored casing "MyAgent" or choose a different Agent ID.',
+    )
+  })
+
+  test("allows a normal rename to a different lower-case ID", () => {
+    const issues = localIssues(draft({ id: "critic" }), helper, editableSnapshot([helper]), noModels)
+    expect(issueFor(issues, "id")).toBeNull()
+  })
+
+  test("rejects case-only creates against conforming and non-conforming stored IDs", () => {
+    const conforming = localIssues(draft({ id: "Helper" }), null, editableSnapshot([helper]), noModels)
+    expect(conforming.some((issue) => issue.field === "id" && issue.message.includes("lower-case kebab-case"))).toBe(true)
+    expect(conforming.some((issue) => issue.field === "id" && issue.message.includes("already exists"))).toBe(true)
+
+    const nonConforming = localIssues(draft({ id: "myagent" }), null, editableSnapshot([legacy]), noModels)
+    expect(issueFor(nonConforming, "id")).toBe("An agent with this ID already exists.")
+  })
+})
+
+describe("draft validation against effective-only Agent IDs", () => {
+  test("rejects creating a new profile with the Agent ID of an effective-only project or system agent", () => {
+    for (const id of ["proj", "sys"]) {
+      const snap = writableSnapshot([effectiveOnlyAgent(id)])
+      const issues = localIssues(draft({ id, description: "New profile" }), null, snap, new Set())
+      expect(issues).toEqual([{ field: "id", message: "An agent with this ID already exists." }])
+    }
+  })
+
+  test("rejects renaming a global profile onto the Agent ID of an effective-only agent", () => {
+    for (const id of ["proj", "sys"]) {
+      const reviewer = agent()
+      const snap = writableSnapshot([reviewer, effectiveOnlyAgent(id)])
+      const issues = localIssues(draft({ id, description: reviewer.description }), reviewer, snap, new Set())
+      expect(issues).toEqual([{ field: "id", message: "An agent with this ID already exists." }])
+    }
+  })
+
+  test("keeps an effective-only agent read-only with the no-global-source reason when it is selected", () => {
+    const proj = effectiveOnlyAgent("proj")
+    const snap = writableSnapshot([proj])
+    const issues = localIssues(draft({ id: "proj", description: proj.description }), proj, snap, new Set())
+    expect(issues).toEqual([{ field: "document", message: NO_GLOBAL_SOURCE_REASON }])
+  })
+
+  test("does not reject creating or renaming to a visible built-in without a global source", () => {
+    const general = builtInWithoutGlobalSource("general")
+    const reviewer = agent()
+    const snap = writableSnapshot([reviewer, general])
+    expect(localIssues(draft({ id: "general" }), null, snap, new Set())).toEqual([])
+    expect(localIssues(draft({ id: "general", description: "Overrides general" }), reviewer, snap, new Set())).toEqual([])
+  })
+
+  test("still rejects hidden built-in Agent IDs from effective-only agents in the snapshot", () => {
+    const snap = writableSnapshot([effectiveOnlyAgent("proj")])
+    for (const id of ["title", "summary", "compaction"]) {
+      const issues = localIssues(draft({ id }), null, snap, new Set())
+      expect(issues.some((issue) => issue.field === "id" && issue.message.toLowerCase().includes("hidden"))).toBe(true)
+    }
   })
 })
 

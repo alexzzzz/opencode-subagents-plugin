@@ -54,8 +54,11 @@ Rebuild it with `bun run build:native`. The build needs Visual Studio C++ tools,
 ```sh
 bun install
 bun run verify      # typecheck and unit tests
-bun run build       # typecheck and bundle to dist/
 bun run build:native
 ```
 
 Unit tests use temporary fixtures. They never touch the real global configuration. The TUI is checked by hand in a terminal at 120 and 80 columns.
+
+## Publishing
+
+Publishing to the private registry is documented in [`AGENTS.md`](AGENTS.md#publishing).

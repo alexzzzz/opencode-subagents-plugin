@@ -6,7 +6,8 @@ import path from "node:path"
 import { backupPathFor, listBackups } from "../src/backups.ts"
 import { sha256Text } from "../src/hash.ts"
 import { acquireLock, lockPathFor } from "../src/lock.ts"
-import { persistProfile, type PersistOptions } from "../src/persist.ts"
+import { persistProfile, persistRemove, type PersistOptions } from "../src/persist.ts"
+import { parseJsoncStrict } from "../src/jsonc.ts"
 import type { NativeHelper } from "../src/native.ts"
 import type { AgentProfile } from "../src/types.ts"
 
@@ -577,5 +578,70 @@ describe("save transaction", () => {
   test("uses a same-directory backup name with a non-config suffix", () => {
     const backup = backupPathFor("C:/config/opencode.jsonc", new Date("2026-11-25T12:00:00Z"), "abcd")
     expect(backup).toBe("C:/config/opencode.jsonc.subagents-20261125T120000Z-abcd.bak")
+  })
+})
+
+describe("BOM-prefixed save transaction", () => {
+  const bom = "\uFEFF"
+  const rawBase = bom + base
+
+  test("edits a BOM-prefixed configuration, preserves one BOM, and verifies backup and hashes over raw text", async () => {
+    const { target } = await fixture(rawBase)
+    const native = fakeNative()
+    const result = await persistProfile(
+      { targetPath: target, baseHash: sha256Text(rawBase), profile: nextProfile, originalId: "reviewer" },
+      options(native),
+    )
+    expect(result.status).toBe("committed")
+    if (result.status !== "committed") return
+    const written = await readFile(target, "utf8")
+    expect(written.startsWith(bom)).toBe(true)
+    expect(written.startsWith(bom + bom)).toBe(false)
+    expect(written).toContain("New description")
+    expect(written).toContain("// keep me")
+    expect(result.hash).toBe(sha256Text(written))
+    expect(result.backupPath).not.toBeNull()
+    expect(await readFile(result.backupPath!, "utf8")).toBe(rawBase)
+    expect(native.attempts).toBe(1)
+  })
+
+  test("detects conflict and supports rename and removal with expected hashes on a BOM-prefixed file", async () => {
+    const { target } = await fixture(rawBase)
+    const conflict = await persistProfile(
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
+      options(fakeNative()),
+    )
+    expect(conflict.status).toBe("conflict")
+
+    const renamed = await persistProfile(
+      {
+        targetPath: target,
+        baseHash: sha256Text(rawBase),
+        profile: { ...nextProfile, id: "critic" },
+        originalId: "reviewer",
+      },
+      options(fakeNative()),
+    )
+    expect(renamed.status).toBe("committed")
+    if (renamed.status !== "committed") return
+    const renamedText = await readFile(target, "utf8")
+    expect(renamedText.startsWith(bom)).toBe(true)
+    expect(renamedText.startsWith(bom + bom)).toBe(false)
+    expect(renamedText).toContain("// keep me")
+    expect(renamed.hash).toBe(sha256Text(renamedText))
+    expect(await readFile(renamed.backupPath!, "utf8")).toBe(rawBase)
+
+    const removed = await persistRemove(
+      { targetPath: target, baseHash: renamed.hash, id: "critic" },
+      options(fakeNative()),
+    )
+    expect(removed.status).toBe("committed")
+    if (removed.status !== "committed") return
+    const removedText = await readFile(target, "utf8")
+    expect(removedText.startsWith(bom)).toBe(true)
+    expect(removedText.startsWith(bom + bom)).toBe(false)
+    expect((parseJsoncStrict(removedText) as any).agents).toEqual({})
+    expect(removed.hash).toBe(sha256Text(removedText))
+    expect(await readFile(removed.backupPath!, "utf8")).toBe(renamedText)
   })
 })
