@@ -17,7 +17,7 @@ import type {
   SnapshotOutput,
   SourceRef,
 } from "./rpc.ts"
-import type { AgentProfile, PermissionEffect, PermissionRule } from "./types.ts"
+import type { AgentProfile, OwnedAgentEntry, PermissionEffect, PermissionRule } from "./types.ts"
 
 export type JSONDocumentSource = {
   type: "json"
@@ -188,6 +188,15 @@ function normalizeModelValue(value: unknown): string | null {
     return `${value.providerID}/${value.model}${variant}`
   }
   return null
+}
+
+export function ownedEntryFromRecord(entry: Record<string, unknown>): OwnedAgentEntry {
+  return {
+    description: typeof entry.description === "string" ? entry.description : "",
+    model: normalizeModelValue(entry.model),
+    system: Object.hasOwn(entry, "system") ? (typeof entry.system === "string" ? entry.system : "") : null,
+    permissions: normalizePermissionRules(entry.permissions),
+  }
 }
 
 export function buildSnapshot(input: BuildSnapshotInput): SnapshotOutput {

@@ -24,3 +24,11 @@ export type EffectiveAgent = {
   permissions: PermissionRule[]
 }
 
+/** Owned fields of a global agent entry; null system means the key is absent and inherits. */
+export type OwnedAgentEntry = {
+  description: string
+  model: string | null
+  system: string | null
+  permissions: PermissionRule[]
+}
+
