@@ -83,7 +83,7 @@ export function applyAgentEdit(input: ApplyAgentEditInput): ApplyAgentEditResult
   const referencePaths: JsonPath[] = []
 
   const existing = input.originalId === null ? null : getAgentEntry(before, input.originalId)
-  const renaming = existing !== null && existing.key !== input.profile.id
+  const renaming = existing !== null && existing.key.toLowerCase() !== input.profile.id.toLowerCase()
   const creating = existing === null
   const targetMode = builtinMode(input.profile.id)
   let change: AgentChange

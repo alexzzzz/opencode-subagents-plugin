@@ -32,9 +32,10 @@ export function normalizeAgentID(id: string): string {
   return id.trim().toLowerCase()
 }
 
-/** Returns the agent ID only when a global source currently owns its entry. */
-export function ownedAgentID(agent: { id: string; sources: readonly unknown[] } | null): string | null {
-  return agent !== null && agent.sources.length > 0 ? agent.id : null
+/** Returns the exact stored key from the owning source only when a global source owns the entry. */
+export function ownedAgentID(agent: { id: string; sources: readonly { id: string }[] } | null): string | null {
+  if (agent === null || agent.sources.length === 0) return null
+  return agent.sources[agent.sources.length - 1]!.id
 }
 
 export function isValidNewAgentID(id: string): boolean {
@@ -42,7 +43,7 @@ export function isValidNewAgentID(id: string): boolean {
 }
 
 export function isExistingAgentIDEditable(id: string, originalId: string | null): boolean {
-  if (originalId !== null && id === originalId) return true
+  if (originalId !== null && id.toLowerCase() === originalId.toLowerCase()) return true
   return isValidNewAgentID(id)
 }
 

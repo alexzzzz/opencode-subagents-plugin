@@ -1,8 +1,9 @@
 import type { AgentState } from "../../src/rpc.ts"
 
 export function agentState(overrides: Partial<AgentState> = {}): AgentState {
+  const id = overrides.id ?? "reviewer"
   return {
-    id: "reviewer",
+    id,
     description: "Reviews changes",
     model: "provider/model",
     system: "Review carefully",
@@ -10,7 +11,7 @@ export function agentState(overrides: Partial<AgentState> = {}): AgentState {
     permissions: [],
     kind: "custom",
     builtIn: false,
-    sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 0, id: "reviewer" }],
+    sources: [{ path: "C:/config/opencode.jsonc", format: "jsonc", precedence: 0, id }],
     sourcePath: "C:/config/opencode.jsonc",
     target: { path: "C:/config/opencode.jsonc", exists: true, hash: "hash-1" },
     editable: true,

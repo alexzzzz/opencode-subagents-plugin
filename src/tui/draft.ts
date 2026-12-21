@@ -11,7 +11,7 @@ export type SaveConfirmation = Readonly<{
 
 export function saveConfirmation(draft: Draft, agent: AgentState | null): SaveConfirmation | null {
   const originalId = ownedAgentID(agent)
-  const rename = originalId !== null && draft.id !== originalId
+  const rename = originalId !== null && draft.id.toLowerCase() !== originalId.toLowerCase()
   const builtInTarget = (originalId === null || rename) && isBuiltinAgentID(draft.id)
   if (!builtInTarget && !rename) return null
   return Object.freeze({ builtInTarget, rename })
