@@ -1708,6 +1708,123 @@ describe("configuration writability", () => {
 })
 
 describe("server remove orchestration", () => {
+  test("lists, edits, and renames a BOM-prefixed configuration with raw-text hashes and backups", async () => {
+    const bom = "\uFEFF"
+    const text =
+      bom +
+      `{
+  // keep global note
+  "agents": {
+    "reviewer": {
+      "description": "Reviews changes",
+      "mode": "subagent",
+      "system": "Be strict",
+    },
+  },
+}
+`
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        { id: "reviewer", description: "Reviews changes", mode: "subagent", system: "Be strict", hidden: false },
+        { id: "general", description: "General", mode: "subagent", hidden: false },
+      ],
+      emitReloadEvent: true,
+    })
+
+    const snapshot = await f.handlers.snapshot({})
+    expect(snapshot.config.readOnlyReason).toBeNull()
+    const reviewer = snapshot.agents.find((agent) => agent.id === "reviewer")!
+    expect(reviewer.editable).toBe(true)
+    expect(reviewer.target).toEqual({ path: f.jsoncPath, exists: true, hash: sha256Text(text) })
+
+    const edited = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews more changes",
+      model: null,
+      system: "Be strict",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+    expect(edited.status).toBe("saved")
+    if (edited.status !== "saved") return
+    const editedText = readFileSync(f.jsoncPath, "utf8")
+    expect(editedText.startsWith(bom)).toBe(true)
+    expect(editedText.startsWith(bom + bom)).toBe(false)
+    expect(editedText).toContain("// keep global note")
+    expect(edited.hash).toBe(sha256Text(editedText))
+    expect(edited.backupPath).not.toBeNull()
+    expect(readFileSync(edited.backupPath!, "utf8")).toBe(text)
+
+    const renamed = await f.handlers.save({
+      id: "critic",
+      originalId: "reviewer",
+      description: "Reviews more changes",
+      model: null,
+      system: "Be strict",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: edited.hash,
+    })
+    expect(renamed.status).toBe("saved")
+    if (renamed.status !== "saved") return
+    const renamedText = readFileSync(f.jsoncPath, "utf8")
+    expect(renamedText.startsWith(bom)).toBe(true)
+    expect(renamedText.startsWith(bom + bom)).toBe(false)
+    expect(renamedText).toContain("// keep global note")
+    expect(renamed.hash).toBe(sha256Text(renamedText))
+    expect(readFileSync(renamed.backupPath!, "utf8")).toBe(editedText)
+    const parsed = readConfigObject(f.jsoncPath) as { agents: Record<string, unknown> }
+    expect(parsed.agents.reviewer).toBeUndefined()
+    expect(parsed.agents.critic).toBeDefined()
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("resets a built-in override and removes a custom profile in a BOM-prefixed configuration", async () => {
+    const bom = "\uFEFF"
+    const text =
+      bom +
+      `{
+  "agents": {
+    "general": { "description": "Custom general", "mode": "subagent" },
+    "reviewer": { "description": "Reviews", "mode": "subagent" },
+  },
+}
+`
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        { id: "general", description: "Custom general", mode: "subagent", hidden: false },
+        { id: "reviewer", description: "Reviews", mode: "subagent", hidden: false },
+      ],
+      emitReloadEvent: true,
+    })
+
+    const reset = await f.handlers.remove({ id: "general", targetPath: f.jsoncPath, baseHash: sha256Text(text) })
+    expect(reset.status).toBe("saved")
+    if (reset.status !== "saved") return
+    const resetText = readFileSync(f.jsoncPath, "utf8")
+    expect(resetText.startsWith(bom)).toBe(true)
+    expect(resetText.startsWith(bom + bom)).toBe(false)
+    expect(reset.hash).toBe(sha256Text(resetText))
+    expect(readFileSync(reset.backupPath!, "utf8")).toBe(text)
+    const afterReset = readConfigObject(f.jsoncPath) as { agents: Record<string, unknown> }
+    expect(afterReset.agents.general).toBeUndefined()
+    expect(afterReset.agents.reviewer).toBeDefined()
+
+    const removed = await f.handlers.remove({ id: "reviewer", targetPath: f.jsoncPath, baseHash: reset.hash })
+    expect(removed.status).toBe("saved")
+    if (removed.status !== "saved") return
+    const removedText = readFileSync(f.jsoncPath, "utf8")
+    expect(removedText.startsWith(bom)).toBe(true)
+    expect(removedText.startsWith(bom + bom)).toBe(false)
+    expect(removed.hash).toBe(sha256Text(removedText))
+    expect(readFileSync(removed.backupPath!, "utf8")).toBe(resetText)
+    expect(readConfigObject(f.jsoncPath)).toEqual({ agents: {} })
+  })
+
   test("removes a custom agent and confirms its disappearance", async () => {
     const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
     const f = await fixture({ files: { "opencode.jsonc": text } })

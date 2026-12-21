@@ -375,12 +375,111 @@ describe("targeted JSONC edits", () => {
     expect(parsed.agents.reviewer.description).toBe("Updated description")
   })
 
+  test("renaming an entry keeps comments inside the renamed entry", () => {
+    const text = `{
+  "permissions": [
+    { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+  ],
+  "agents": {
+    "reviewer": {
+      // describes what this agent does
+      "description": "Old description",
+      "mode": "subagent",
+      "model": "anthropic/claude-sonnet-5-5", // model note
+      "steps": 4, // advanced step budget
+      "permissions": [],
+    }, // reviewer trailing note
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({ id: "critic", description: "New description", model: null, system: "", permissions: [] }),
+      originalId: "reviewer",
+    })
+    expect(result.text).toContain("// describes what this agent does")
+    expect(result.text).toContain("// model note")
+    expect(result.text).toContain("// advanced step budget")
+    expect(result.text).toContain("// reviewer trailing note")
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer).toBeUndefined()
+    expect(parsed.agents.critic.description).toBe("New description")
+    expect(parsed.agents.critic.mode).toBe("subagent")
+    expect(parsed.agents.critic.steps).toBe(4)
+    expect(parsed.agents.critic.model).toBeUndefined()
+    expect(parsed.permissions[0].resource).toBe("critic")
+  })
+
   test("removes an entry and rejects a second removal", () => {
     const result = applyAgentRemove({ text: base, id: "reviewer" })
     const parsed = parseJsoncStrict(result.text) as any
     expect(parsed.agents.reviewer).toBeUndefined()
     expect(parsed.mcp).toEqual({ servers: {} })
     expect(() => applyAgentRemove({ text: result.text, id: "reviewer" })).toThrow()
+  })
+
+  test("removing the last key keeps the previous sibling's trailing comment and formatting", () => {
+    const text = `{
+  "agents": {
+    "first": {
+      "description": "First agent",
+      "mode": "subagent",
+    }, // note for first
+    "last": {
+      "description": "Last agent",
+      "mode": "subagent",
+    }
+  }
+}
+`
+    const result = applyAgentRemove({ text, id: "last" })
+    expect(result.text).toContain(
+      `    "first": {\n      "description": "First agent",\n      "mode": "subagent",\n    } // note for first`,
+    )
+    expect(result.text).not.toContain("Last agent")
+    expect((parseJsoncStrict(result.text) as any).agents).toEqual({
+      first: { description: "First agent", mode: "subagent" },
+    })
+  })
+
+  test("removing the first key keeps later sibling comments, layout, trailing commas, indentation, and CRLF", () => {
+    const text = [
+      "{",
+      '  "agents": {',
+      '    "first": { "description": "First" }, // note first',
+      '    "middle": { "description": "Middle" }, // note middle',
+      '    "last": { "description": "Last" },',
+      "  },",
+      "}",
+      "",
+    ].join("\r\n")
+    const result = applyAgentRemove({ text, id: "first" })
+    expect(result.text).toContain(
+      '    "middle": { "description": "Middle" }, // note middle\r\n    "last": { "description": "Last" },\r\n  },',
+    )
+    expect(result.text).not.toContain("First")
+    expect(result.text.replaceAll("\r\n", "")).not.toContain("\n")
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(Object.keys(parsed.agents)).toEqual(["middle", "last"])
+    expect(parsed.agents.middle.description).toBe("Middle")
+  })
+
+  test("removing a middle key leaves untouched siblings, comments, trailing commas, and indentation intact", () => {
+    const text = `{
+\t"agents": {
+\t\t"first": { "description": "First" }, // note first
+\t\t"middle": { "description": "Middle" }, // note middle
+\t\t"last": { "description": "Last" },
+\t},
+}
+`
+    const result = applyAgentRemove({ text, id: "middle" })
+    expect(result.text).toContain('\t\t"first": { "description": "First" }, // note first')
+    expect(result.text).toContain('// note middle')
+    expect(result.text).toContain('\t\t"last": { "description": "Last" },')
+    expect(result.text).not.toContain("Middle")
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(Object.keys(parsed.agents)).toEqual(["first", "last"])
   })
 
   test("preserves CRLF line endings where practical", () => {
@@ -401,6 +500,58 @@ describe("targeted JSONC edits", () => {
         originalId: "reviewer",
       }),
     ).toThrow(/parse error/i)
+  })
+})
+
+describe("BOM-prefixed JSONC", () => {
+  const bom = "\uFEFF"
+  test("does not add a BOM when the input has none", () => {
+    const result = applyAgentEdit({ text: base, profile: profile(), originalId: "reviewer" })
+    expect(result.text.startsWith(bom)).toBe(false)
+  })
+
+  const bomText =
+    bom +
+    `{
+  // keep this note
+  "agents": {
+    "reviewer": {
+      // field note
+      "description": "Old description",
+      "mode": "subagent",
+    },
+  },
+}
+`
+
+  test("edits a BOM-prefixed document and keeps exactly one leading BOM", () => {
+    const result = applyAgentEdit({
+      text: bomText,
+      profile: profile({ id: "reviewer", description: "New description", system: "", model: null, permissions: [] }),
+      originalId: "reviewer",
+    })
+    expect(result.text.startsWith(bom)).toBe(true)
+    expect(result.text.startsWith(bom + bom)).toBe(false)
+    expect(result.text).toContain("// keep this note")
+    expect(result.text).toContain("// field note")
+    expect((parseJsoncStrict(result.text) as any).agents.reviewer.description).toBe("New description")
+  })
+
+  test("renames and removes a profile in a BOM-prefixed document preserving the BOM", () => {
+    const renamed = applyAgentEdit({
+      text: bomText,
+      profile: profile({ id: "critic", description: "Renamed", system: "", model: null, permissions: [] }),
+      originalId: "reviewer",
+    })
+    expect(renamed.text.startsWith(bom)).toBe(true)
+    expect(renamed.text.startsWith(bom + bom)).toBe(false)
+    expect(renamed.text).toContain("// field note")
+    expect((parseJsoncStrict(renamed.text) as any).agents.critic.description).toBe("Renamed")
+
+    const removed = applyAgentRemove({ text: bomText, id: "reviewer" })
+    expect(removed.text.startsWith(bom)).toBe(true)
+    expect(removed.text.startsWith(bom + bom)).toBe(false)
+    expect((parseJsoncStrict(removed.text) as any).agents).toEqual({})
   })
 })
 
@@ -466,5 +617,82 @@ describe("semantic diff guard", () => {
     expect(() => assertOnlyIntendedAgentChanges(before, after, { kind: "remove", oldKey: "reviewer" })).toThrow(
       /agents\.other\.description/,
     )
+  })
+
+  test("accepts a source-range removal and rejects any additional path change", () => {
+    const text = `{
+  "agents": {
+    "first": { "description": "First" }, // note first
+    "middle": { "description": "Middle" }, // note middle
+    "last": { "description": "Last" },
+  },
+  "model": "anthropic/claude-sonnet-5-5",
+}
+`
+    const result = applyAgentRemove({ text, id: "middle" })
+    expect(() =>
+      assertOnlyIntendedAgentChanges(result.before, result.after, { kind: "remove", oldKey: "middle" }),
+    ).not.toThrow()
+    expect(result.changedPaths).toEqual([["agents", "middle"]])
+
+    const tampered = parseJsoncStrict(result.text) as any
+    tampered.model = "tampered/model"
+    expect(() =>
+      assertOnlyIntendedAgentChanges(result.before, tampered, { kind: "remove", oldKey: "middle" }),
+    ).toThrow(/Unexpected document changes at: model/)
+  })
+
+  test("accepts a source-range rename with updated references and rejects an unintended path", () => {
+    const text = `{
+  "permissions": [
+    { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+  ],
+  "agents": {
+    "reviewer": {
+      // keep this comment
+      "description": "Old description",
+      "mode": "subagent",
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({ id: "critic", description: "New description", system: "", permissions: [] }),
+      originalId: "reviewer",
+    })
+    const referencePaths: (string | number)[][] = [["permissions", 0, "resource"]]
+    expect(() =>
+      assertOnlyIntendedAgentChanges(result.before, result.after, {
+        kind: "rename",
+        oldKey: "reviewer",
+        newKey: "critic",
+        referencePaths,
+      }),
+    ).not.toThrow()
+    expect(result.changedPaths).toHaveLength(3)
+    expect(result.changedPaths).toEqual(
+      expect.arrayContaining([["agents", "reviewer"], ["agents", "critic"], ["permissions", 0, "resource"]]),
+    )
+
+    const tampered = parseJsoncStrict(result.text) as any
+    tampered.agents.critic.steps = 9
+    expect(() =>
+      assertOnlyIntendedAgentChanges(result.before, tampered, {
+        kind: "rename",
+        oldKey: "reviewer",
+        newKey: "critic",
+        referencePaths,
+      }),
+    ).not.toThrow()
+    tampered.agents.other = { description: "Unexpected" }
+    expect(() =>
+      assertOnlyIntendedAgentChanges(result.before, tampered, {
+        kind: "rename",
+        oldKey: "reviewer",
+        newKey: "critic",
+        referencePaths,
+      }),
+    ).toThrow(/Unexpected document changes at: agents\.other/)
   })
 })
