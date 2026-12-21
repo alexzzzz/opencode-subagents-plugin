@@ -222,6 +222,20 @@ describe("save reload verification", () => {
     expect(result.masked).toBe(false)
   })
 
+  test("confirms a cleared prompt when the effective prompt is absent", async () => {
+    const ctx = context(effective({ system: null }))
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: { ...saved, system: "" },
+      before: before(),
+      timeoutMs: 100,
+      pollMs: 1,
+    })
+    expect(result.verified).toBe(true)
+    expect(result.masked).toBe(false)
+  })
+
   test("reports unconfirmed when resetting a model to inherit leaves the old model effective", async () => {
     const ctx = context(effective({ model: "anthropic/claude" }))
     const result = await verifyReload({
@@ -296,6 +310,28 @@ describe("save reload verification", () => {
       ...fakeClock(),
     })
     expect(result.verified).toBe(false)
+  })
+
+  test("accepts a removed owned rule that already came from a lower source before the save", async () => {
+    const ctx = context(effective({ permissions: [oldRule, baseRule] }))
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: { ...saved, permissions: [] },
+      before: before({
+        effective: effective({
+          description: "Old description",
+          model: null,
+          system: "Old prompt",
+          permissions: [oldRule, oldRule],
+        }),
+        owned: owned({ permissions: [oldRule] }),
+      }),
+      timeoutMs: 100,
+      pollMs: 1,
+    })
+    expect(result.verified).toBe(true)
+    expect(result.masked).toBe(false)
   })
 
   test("accepts unchanged inherited fields when the entry did not own them before or after", async () => {

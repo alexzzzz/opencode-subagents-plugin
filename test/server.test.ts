@@ -1711,6 +1711,73 @@ describe("server reload verification", () => {
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
+  test("confirms a cleared prompt when the effective prompt becomes absent", async () => {
+    const text = JSON.stringify(
+      { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Old prompt" } } },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: (host) =>
+        host.setAgent({
+          id: "reviewer",
+          description: "Reviews",
+          model: null,
+          system: null,
+          mode: "subagent",
+          hidden: false,
+          permissions: [],
+        }),
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.effective?.system).toBeNull()
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("disposes the watcher when save verification throws", async () => {
+    const text = JSON.stringify(
+      { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Old prompt" } } },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming({
+        sleep: async () => {
+          throw new Error("save verification interrupted")
+        },
+      }),
+    })
+    await expect(
+      f.handlers.save({
+        id: "reviewer",
+        originalId: "reviewer",
+        description: "Changed",
+        model: null,
+        system: "Old prompt",
+        permissions: [],
+        targetPath: f.jsoncPath,
+        baseHash: sha256Text(text),
+      }),
+    ).rejects.toThrow("save verification interrupted")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
   test("reports a masked saved warning after an observed event when the effective agent stays stale", async () => {
     const text = JSON.stringify(
       { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Prompt" } } },
@@ -1854,7 +1921,7 @@ describe("server reload verification", () => {
     expect(result.recheck.before.effective?.description).toBe("Reviews")
     expect(f.host.activeEventSubscriptions()).toBe(0)
 
-    const recheck = await f.handlers.recheck({ descriptor: result.recheck })
+    const recheck = await f.handlers.recheck({ agentId: "reviewer" })
     expect(recheck.status).toBe("reload-unconfirmed")
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
@@ -1992,7 +2059,7 @@ describe("server recheck after unconfirmed operations", () => {
     })
     expect(f.host.activeEventSubscriptions()).toBe(0)
 
-    const stale = await f.handlers.recheck({ descriptor: result.recheck })
+    const stale = await f.handlers.recheck({ agentId: "reviewer" })
     expect(stale.status).toBe("reload-unconfirmed")
     if (stale.status === "reload-unconfirmed") {
       expect(stale.path).toBe(result.path)
@@ -2011,7 +2078,7 @@ describe("server recheck after unconfirmed operations", () => {
       hidden: false,
       permissions: [],
     })
-    const confirmed = await f.handlers.recheck({ descriptor: result.recheck })
+    const confirmed = await f.handlers.recheck({ agentId: "reviewer" })
     expect(confirmed.status).toBe("saved")
     if (confirmed.status !== "saved") return
     expect(confirmed.path).toBe(result.path)
@@ -2021,6 +2088,14 @@ describe("server recheck after unconfirmed operations", () => {
     expect(confirmed.effective?.system).toBe("")
     expect(confirmed.effective?.model).toBeNull()
     expect(confirmed.effective?.permissions).toEqual([])
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+
+    const replay = await f.handlers.recheck({ agentId: "reviewer" })
+    expect(replay.status).toBe("failed")
+    if (replay.status === "failed") {
+      expect(replay.stage).toBe("recheck")
+      expect(replay.message).toContain("No unconfirmed operation is recorded")
+    }
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
@@ -2046,7 +2121,7 @@ describe("server recheck after unconfirmed operations", () => {
     expect(result.backupPath).toBeNull()
 
     f.host.setAgent({ id: "writer", description: "Writes docs", model: null, system: null, mode: "subagent", hidden: false, permissions: [] })
-    const confirmed = await f.handlers.recheck({ descriptor: result.recheck })
+    const confirmed = await f.handlers.recheck({ agentId: "writer" })
     expect(confirmed.status).toBe("saved")
     if (confirmed.status !== "saved") return
     expect(confirmed.path).toBe(result.recheck.path)
@@ -2099,12 +2174,12 @@ describe("server recheck after unconfirmed operations", () => {
       removed: true,
     })
 
-    const stale = await f.handlers.recheck({ descriptor: removed.recheck })
+    const stale = await f.handlers.recheck({ agentId: "reviewer" })
     expect(stale.status).toBe("reload-unconfirmed")
     expect(f.host.activeEventSubscriptions()).toBe(0)
 
     f.host.removeAgent("reviewer")
-    const confirmed = await f.handlers.recheck({ descriptor: removed.recheck })
+    const confirmed = await f.handlers.recheck({ agentId: "reviewer" })
     expect(confirmed.status).toBe("saved")
     if (confirmed.status !== "saved") return
     expect(confirmed.path).toBe(f.jsoncPath)
@@ -2164,12 +2239,12 @@ describe("server recheck after unconfirmed operations", () => {
     expect(removed.recheck.hash).toBe(expectedHash)
     expect(removed.recheck.backupPath).toBe(removed.backupPath)
 
-    const stale = await f.handlers.recheck({ descriptor: removed.recheck })
+    const stale = await f.handlers.recheck({ agentId: "general" })
     expect(stale.status).toBe("reload-unconfirmed")
     expect(f.host.activeEventSubscriptions()).toBe(0)
 
     f.host.onReload = null
-    const confirmed = await f.handlers.recheck({ descriptor: removed.recheck })
+    const confirmed = await f.handlers.recheck({ agentId: "general" })
     expect(confirmed.status).toBe("saved")
     if (confirmed.status !== "saved") return
     expect(confirmed.path).toBe(f.jsoncPath)
@@ -2181,7 +2256,7 @@ describe("server recheck after unconfirmed operations", () => {
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
-  test("returns structured failures for invalid recheck descriptors", async () => {
+  test("returns structured failures for invalid recheck input and unrecorded retries", async () => {
     const f = await fixture()
     const saveDescriptor = {
       kind: "save",
@@ -2195,19 +2270,87 @@ describe("server recheck after unconfirmed operations", () => {
     }
     const invalidInputs: unknown[] = [
       {},
-      { descriptor: { ...saveDescriptor, hash: "" } },
-      { descriptor: { ...saveDescriptor, removed: true } },
-      { descriptor: { ...saveDescriptor, kind: "remove" } },
-      { descriptor: { ...saveDescriptor, before: { effective: null } } },
+      { agentId: "" },
+      { agentId: 5 },
+      { descriptor: saveDescriptor },
     ]
     for (const input of invalidInputs) {
       const result = await f.handlers.recheck(input as never)
       expect(result.status).toBe("failed")
       if (result.status !== "failed") continue
       expect(result.stage).toBe("recheck")
-      expect(result.message).toContain("Invalid recheck descriptor")
+      expect(result.message).toContain("Invalid recheck input")
+    }
+    const unrecorded = await f.handlers.recheck({ agentId: "reviewer" })
+    expect(unrecorded.status).toBe("failed")
+    if (unrecorded.status === "failed") {
+      expect(unrecorded.stage).toBe("recheck")
+      expect(unrecorded.message).toContain("No unconfirmed operation is recorded")
     }
     expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("retries the server-recorded operation instead of client-supplied descriptor fields", async () => {
+    const text =
+      JSON.stringify(
+        { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Old prompt" } } },
+        null,
+        2,
+      ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const saved = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+    expect(saved.status).toBe("reload-unconfirmed")
+    if (saved.status !== "reload-unconfirmed") return
+
+    const forged = {
+      kind: "remove",
+      agentId: "reviewer",
+      saved: null,
+      before: { effective: null, owned: null },
+      path: "forged.jsonc",
+      hash: "forged-hash",
+      backupPath: null,
+      removed: true,
+    }
+    const stale = await f.handlers.recheck({ agentId: "reviewer", descriptor: forged } as never)
+    expect(stale.status).toBe("reload-unconfirmed")
+    if (stale.status === "reload-unconfirmed") {
+      expect(stale.path).toBe(saved.recheck.path)
+      expect(stale.hash).toBe(saved.recheck.hash)
+      expect(stale.recheck).toEqual(saved.recheck)
+    }
+
+    f.host.setAgent({
+      id: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: null,
+      mode: "subagent",
+      hidden: false,
+      permissions: [],
+    })
+    const confirmed = await f.handlers.recheck({ agentId: "reviewer", descriptor: forged } as never)
+    expect(confirmed.status).toBe("saved")
+    if (confirmed.status === "saved") {
+      expect(confirmed.path).toBe(saved.recheck.path)
+      expect(confirmed.hash).toBe(saved.recheck.hash)
+      expect(confirmed.backupPath).toBe(saved.recheck.backupPath)
+      expect(confirmed.effective?.system).toBeNull()
+    }
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
@@ -2240,7 +2383,7 @@ describe("server recheck after unconfirmed operations", () => {
     timing.sleep = async () => {
       throw new Error("recheck transport failed")
     }
-    const result = await f.handlers.recheck({ descriptor: saved.recheck })
+    const result = await f.handlers.recheck({ agentId: "reviewer" })
     expect(result.status).toBe("failed")
     if (result.status !== "failed") return
     expect(result.stage).toBe("recheck")

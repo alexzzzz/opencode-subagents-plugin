@@ -76,6 +76,7 @@ export function createServerPlugin(dependencies: ServerPluginDependencies = {}) 
         native: native.status,
         helper: native.helper,
         reloadTiming: dependencies.reloadTiming ?? {},
+        pendingRechecks: new Map<string, RecheckDescriptor>(),
       }
 
       const registration = await ctx.rpc.register(SubagentManagerRpc, {
@@ -99,6 +100,7 @@ type ManagerState = {
   native: NativeStatus
   helper: NativeHelper | null
   reloadTiming: ReloadWaitOptions
+  pendingRechecks: Map<string, RecheckDescriptor>
 }
 
 async function buildSnapshotFor(ctx: ServerContext, state: ManagerState): Promise<SnapshotOutput> {
@@ -202,6 +204,7 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
   }
   return runPersistTransaction(state, reloadContext, {
     kind: "save",
+    agentId: profile.id,
     unchangedEffective: prepared.agent?.effective ?? null,
     persist: (options) =>
       persistProfile(
@@ -246,6 +249,7 @@ type CommittedPersist = Extract<PersistResult, { status: "committed" }>
 
 type PersistTransaction = {
   kind: RecheckDescriptor["kind"]
+  agentId: string
   unchangedEffective: EffectiveAgent | null
   persist(options: Pick<PersistOptions, "native" | "onBeforeWrite">): Promise<PersistResult>
   verify(input: TransactionContext): Promise<VerifyReloadResult>
@@ -280,15 +284,18 @@ async function runPersistTransaction(
     }
     const verified = await transaction.verify({ context: reloadContext, watch: watchHolder.current ?? undefined })
     if (!verified.verified) {
+      const recheck = transaction.recheck(persisted)
+      state.pendingRechecks.set(transaction.agentId.toLowerCase(), recheck)
       return {
         status: "reload-unconfirmed",
         path: persisted.path,
         hash: persisted.hash,
         backupPath: persisted.backupPath,
         message: verified.reason ?? "The host did not confirm the configuration reload.",
-        recheck: transaction.recheck(persisted),
+        recheck,
       }
     }
+    state.pendingRechecks.delete(transaction.agentId.toLowerCase())
     return {
       status: "saved",
       path: persisted.path,
@@ -322,23 +329,18 @@ function recheckFailure(path: string, message: string, backupPath: string | null
   }
 }
 
-function rawRecheckPath(input: unknown): string {
-  if (typeof input !== "object" || input === null || !("descriptor" in input)) return ""
-  const descriptor = (input as { descriptor?: unknown }).descriptor
-  if (typeof descriptor !== "object" || descriptor === null || !("path" in descriptor)) return ""
-  const value = (descriptor as { path?: unknown }).path
-  return typeof value === "string" ? value : ""
-}
-
 async function recheckReload(ctx: ServerContext, state: ManagerState, input: RecheckInput): Promise<RecheckOutput> {
   const parsed = RecheckInputSchema.safeParse(input)
   if (!parsed.success) {
     const detail = parsed.error.issues
-      .map((issue) => `${issue.path.map(String).join(".") || "descriptor"}: ${issue.message}`)
+      .map((issue) => `${issue.path.map(String).join(".") || "input"}: ${issue.message}`)
       .join("; ")
-    return recheckFailure(rawRecheckPath(input), `Invalid recheck descriptor: ${detail}`)
+    return recheckFailure("", `Invalid recheck input: ${detail}`)
   }
-  const descriptor = parsed.data.descriptor
+  const descriptor = state.pendingRechecks.get(parsed.data.agentId.toLowerCase())
+  if (descriptor === undefined) {
+    return recheckFailure("", `No unconfirmed operation is recorded for agent "${parsed.data.agentId}".`)
+  }
   const reloadContext = ctx as unknown as ReloadContext
   let watch: ReloadWatch | null = null
   try {
@@ -371,6 +373,7 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, input: Rec
         recheck: descriptor,
       }
     }
+    state.pendingRechecks.delete(descriptor.agentId.toLowerCase())
     return {
       status: "saved",
       path: descriptor.path,
@@ -455,6 +458,7 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
   const reloadContext = ctx as unknown as ReloadContext
   return runPersistTransaction(state, reloadContext, {
     kind: removalKind,
+    agentId: agent.id,
     unchangedEffective: agent.effective,
     persist: (options) => persistRemove({ targetPath: input.targetPath, baseHash: input.baseHash, id: agent.id }, options),
     verify: ({ context, watch }) =>
