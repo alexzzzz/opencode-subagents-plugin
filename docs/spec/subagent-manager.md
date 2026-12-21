@@ -129,9 +129,9 @@ The model picker is a nested dialog with a search field. The first option is "In
 
 The permission editor is a nested dialog with two columns.
 
-The left column edits the profile rules in configuration order. Each row has action, resource, and effect fields plus move-up, move-down, and remove actions. New rules append to the end. A new rule starts blank, and Save stays disabled until action, resource, and effect are complete. An exact duplicate rule is rejected with an inline warning.
+The left column lists the profile rules in configuration order. Each row shows action, resource, and effect; the selected row is edited in a composer, new rules append to the end, and move-up, move-down, and remove actions change the list. A new rule starts with empty action and resource and effect `allow`. The composer cannot commit an empty action, an empty resource, or an exact duplicate rule, and shows the reason inline; the profile Save stays disabled while any rule is invalid or duplicated.
 
-The action field accepts known actions and free-form strings for plugin and MCP tools. `*` is an explicit option. The resource field is free-form, must not be empty, and accepts `*` and `?`. Hints depend on the selected action. The plugin does not validate that a path, command, URL, skill, or agent exists.
+The action field is a free-form non-empty string with no fixed action catalog, and it offers a selectable `*` wildcard action. The resource field is a free-form non-empty string and accepts `*` and `?` wildcards. The effect is chosen only by cycling through `allow`, `ask`, and `deny`; it is never free-typed, and no other value can enter the composer. There are no per-action hints, and the plugin does not validate that an action, path, command, URL, skill, or agent exists.
 
 The right column shows the effective preview. It is read-only and labelled as an approximation. It shows merged configured rules in order. It attributes no rule to a source and does not claim to include runtime approvals, saved approvals, plugin hooks, or managed policy.
 
@@ -164,10 +164,18 @@ Model picker:
 Permission editor:
 
 - `Up` and `Down` select a rule.
-- `a` focuses the new-rule composer.
+- `Enter` edits the selected rule.
+- `a` opens the new-rule composer.
 - `x` removes the selected rule.
 - `Shift+Up` and `Shift+Down` reorder the selected rule.
 - `Esc` closes.
+
+Rule composer:
+
+- `Tab` and `Shift+Tab` move between action, resource, and effect.
+- `Left` and `Right` cycle the effect through `allow`, `ask`, and `deny`; clicking the effect row also cycles it.
+- `Enter` moves to the next field, and commits from the effect field.
+- `Esc` returns to the rule list without committing.
 
 Destructive actions require typing the agent ID, then `Enter`. Delete and Reset require this confirmation. A dirty draft requires confirmation before Cancel, Escape, or close.
 
@@ -283,7 +291,7 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - Reload timeout and unconfirmed state.
 - Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
 
-The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions, trigger a conflict, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
+The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
 
 ## Acceptance criteria
 
