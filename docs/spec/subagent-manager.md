@@ -227,6 +227,8 @@ A lock, backup, replacement, or exclusive creation failure is a failed save. The
 
 If replacement succeeds but the host does not confirm reload within the bounded timeout, show "saved, reload unconfirmed", keep the backup, and offer retry. Do not roll back automatically because a newer external edit may exist. Clearing a prompt, resetting a model to inherit, or removing all rules with no reload event is unconfirmed rather than saved. No reload event with unchanged effective state remains unconfirmed.
 
+An unconfirmed result carries a recheck descriptor with the operation kind, agent ID, saved intent including owned-field presence, pre-write state snapshot, target path, resulting hash, backup path, and removal marker. The dialog stores the descriptor separately from the editable draft and sends it back unchanged when retry runs. The server validates the descriptor, reruns verification for that exact operation with a fresh watcher, and returns the path, hash, and backup from the descriptor. A save is confirmed against its saved intent, custom-agent removal is confirmed when the agent is gone, and a built-in reset is confirmed against the pre-reset effective state. An RPC failure during retry is caught and shown as a warning or failure screen.
+
 ### Masking by a higher source
 
 A successful global save remains saved when a project, system, or managed source supplies a different effective value. Show a warning and the effective result. Do not undo the global edit. Masked success after an observed reload event plus the settle window is preserved for save, removal, and reset verification.
@@ -309,10 +311,11 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - Reload timeout and unconfirmed state, including cleared prompt, model, and permission fields without a reload event.
 - Strict save and removal verification against pre-write effective state, empty and null reset fields, stale effective state, and masked success after an observed event plus settle window.
 - Reload watcher disposal on conflict, failure, read-only, unchanged, committed, masked, and unconfirmed exits.
+- Recheck after unconfirmed save, custom-agent removal, and built-in reset, descriptor validation failures, and a structured failure when retry verification throws.
 - Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
 - Writability probes for a writable existing file, a read-only-attribute file, a Windows DACL-denied file, and a missing target with a writable or unwritable directory.
 
-The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, confirm a built-in collision and rename warning, inspect a multi-source agent, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
+The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, confirm a built-in collision and rename warning, inspect a multi-source agent, confirm a typed-ID delete, and retry an unconfirmed save, removal, and reset after the host applies the change including a simulated RPC failure. Check the layout at 120 and 80 columns.
 
 ## Acceptance criteria
 

@@ -1,6 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { z } from "zod"
-import type { AgentProfile, EffectiveAgent } from "./types.ts"
+import type { AgentProfile, EffectiveAgent, OwnedAgentEntry } from "./types.ts"
 
 export const PermissionRuleSchema = z.object({
   action: z.string(),
@@ -25,6 +25,41 @@ export const EffectiveAgentSchema = z.object({
   hidden: z.boolean(),
   permissions: z.array(PermissionRuleSchema),
 })
+
+export const OwnedAgentEntrySchema = z.object({
+  description: z.string(),
+  model: z.string().nullable(),
+  system: z.string().nullable(),
+  permissions: z.array(PermissionRuleSchema),
+})
+
+export const PreWriteStateSchema = z.object({
+  effective: EffectiveAgentSchema.nullable(),
+  owned: OwnedAgentEntrySchema.nullable(),
+})
+
+const recheckDescriptorFields = {
+  agentId: z.string().min(1),
+  before: PreWriteStateSchema,
+  path: z.string().min(1),
+  hash: z.string().min(1),
+  backupPath: z.string().nullable(),
+}
+
+export const RecheckDescriptorSchema = z.discriminatedUnion("kind", [
+  z.object({
+    ...recheckDescriptorFields,
+    kind: z.literal("save"),
+    saved: OwnedAgentEntrySchema,
+    removed: z.literal(false),
+  }),
+  z.object({
+    ...recheckDescriptorFields,
+    kind: z.literal("remove"),
+    saved: z.null(),
+    removed: z.literal(true),
+  }),
+])
 
 export const SourceRefSchema = z.object({
   path: z.string(),
@@ -99,7 +134,7 @@ export const RemoveProfileInputSchema = z.object({
   baseHash: z.string().nullable(),
 })
 
-export const RecheckInputSchema = z.object({ id: z.string() })
+export const RecheckInputSchema = z.object({ descriptor: RecheckDescriptorSchema })
 
 const SavedResultSchema = z.object({
   status: z.literal("saved"),
@@ -142,6 +177,7 @@ const ReloadUnconfirmedResultSchema = z.object({
   hash: z.string(),
   backupPath: z.string().nullable(),
   message: z.string(),
+  recheck: RecheckDescriptorSchema,
 })
 
 export const SaveResultSchema = z.discriminatedUnion("status", [
@@ -185,6 +221,7 @@ export type NativeStatus = SnapshotOutput["native"]
 export type SaveInput = z.infer<typeof SaveProfileInputSchema>
 export type RemoveInput = z.infer<typeof RemoveProfileInputSchema>
 export type RecheckInput = z.infer<typeof RecheckInputSchema>
+export type RecheckDescriptor = z.infer<typeof RecheckDescriptorSchema>
 export type SavedResult = z.infer<typeof SavedResultSchema>
 export type ConflictResult = z.infer<typeof ConflictResultSchema>
 export type ReadOnlyResult = z.infer<typeof ReadOnlyResultSchema>
@@ -209,5 +246,6 @@ type Assert<Value extends true> = Value
 export type RpcContractAssertions = [
   Assert<Equal<AgentProfile, z.infer<typeof AgentProfileSchema>>>,
   Assert<Equal<EffectiveAgent, z.infer<typeof EffectiveAgentSchema>>>,
+  Assert<Equal<OwnedAgentEntry, z.infer<typeof OwnedAgentEntrySchema>>>,
   Assert<Equal<SaveResult, z.infer<typeof SaveResultSchema>>>,
 ]

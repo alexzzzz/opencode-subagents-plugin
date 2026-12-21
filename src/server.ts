@@ -16,8 +16,10 @@ import { persistProfile, persistRemove } from "./persist.ts"
 import { verifyReload, verifyRemoval, watchReload, type PreWriteState, type ReloadContext, type ReloadWaitOptions, type ReloadWatch } from "./reload.ts"
 import {
   SubagentManagerRpc,
+  RecheckInputSchema,
   type AgentState,
   type NativeStatus,
+  type RecheckDescriptor,
   type RecheckInput,
   type RecheckOutput,
   type RemoveInput,
@@ -228,6 +230,16 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
         hash: persisted.hash,
         backupPath: persisted.backupPath,
         message: verified.reason ?? "The host did not confirm the configuration reload.",
+        recheck: {
+          kind: "save",
+          agentId: profile.id,
+          saved,
+          before: prepared.before,
+          path: persisted.path,
+          hash: persisted.hash,
+          backupPath: persisted.backupPath,
+          removed: false,
+        },
       }
     }
 
@@ -239,69 +251,98 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
       created: persisted.created,
       masked: verified.masked,
       effective: verified.effective,
-      warning: verified.masked
-        ? "Saved globally, but a higher-precedence project, system, or managed source supplies a different effective value."
-        : null,
+      warning: verified.masked ? maskedWarning("save") : null,
     }
   } finally {
     watchHolder.current?.dispose()
   }
 }
 
-async function recheckReload(ctx: ServerContext, state: ManagerState, input: RecheckInput): Promise<RecheckOutput> {
-  const id = input.id
-  const { snapshot, sources } = await buildSnapshotWithSourcesFor(ctx, state)
-  const agent = snapshot.agents.find((candidate) => candidate.id.toLowerCase() === id.toLowerCase())
-  if (!agent) {
-    return {
-      status: "failed",
-      path: snapshot.config.primaryPath,
-      stage: "recheck",
-      message: `Agent "${id}" was not found.`,
-      win32Error: null,
-      backupPath: null,
-      recoveryRequired: false,
-    }
-  }
-  const saved: OwnedAgentEntry =
-    (agent.sources.length > 0 ? preWriteOwnedEntry(sources.documents, agent.id) : null) ?? {
-      description: agent.description,
-      model: agent.model,
-      system: agent.inheritedSystem !== null ? null : agent.system,
-      permissions: agent.permissions,
-    }
-  const verified = await verifyReload({
-    context: ctx as unknown as ReloadContext,
-    id: agent.id,
-    saved,
-    before: { effective: agent.effective, owned: saved },
-    ...state.reloadTiming,
-  })
-  if (!verified.verified) {
-    return {
-      status: "reload-unconfirmed",
-      path: agent.target?.path ?? snapshot.config.primaryPath,
-      hash: agent.target?.hash ?? "",
-      backupPath: null,
-      message: verified.reason ?? "The host did not confirm the configuration reload.",
-    }
-  }
+function maskedWarning(kind: RecheckDescriptor["kind"]): string {
+  return kind === "remove"
+    ? "The global entry was removed, but a higher-precedence source still defines this agent."
+    : "Saved globally, but a higher-precedence project, system, or managed source supplies a different effective value."
+}
+
+function recheckFailure(path: string, message: string, backupPath: string | null = null): RecheckOutput {
   return {
-    status: "saved",
-    path: agent.target?.path ?? snapshot.config.primaryPath,
-    hash: agent.target?.hash ?? "",
-    backupPath: null,
-    created: false,
-    masked: verified.masked,
-    effective: verified.effective,
-    warning: verified.masked
-      ? "Saved globally, but a higher-precedence source supplies a different effective value."
-      : null,
+    status: "failed",
+    path,
+    stage: "recheck",
+    message,
+    win32Error: null,
+    backupPath,
+    recoveryRequired: false,
+  }
+}
+
+function rawRecheckPath(input: unknown): string {
+  if (typeof input !== "object" || input === null || !("descriptor" in input)) return ""
+  const descriptor = (input as { descriptor?: unknown }).descriptor
+  if (typeof descriptor !== "object" || descriptor === null || !("path" in descriptor)) return ""
+  const value = (descriptor as { path?: unknown }).path
+  return typeof value === "string" ? value : ""
+}
+
+async function recheckReload(ctx: ServerContext, state: ManagerState, input: RecheckInput): Promise<RecheckOutput> {
+  const parsed = RecheckInputSchema.safeParse(input)
+  if (!parsed.success) {
+    const detail = parsed.error.issues
+      .map((issue) => `${issue.path.map(String).join(".") || "descriptor"}: ${issue.message}`)
+      .join("; ")
+    return recheckFailure(rawRecheckPath(input), `Invalid recheck descriptor: ${detail}`)
+  }
+  const descriptor = parsed.data.descriptor
+  const reloadContext = ctx as unknown as ReloadContext
+  let watch: ReloadWatch | null = null
+  try {
+    watch = watchReload(reloadContext)
+    const verified =
+      descriptor.kind === "remove"
+        ? await verifyRemoval({
+            context: reloadContext,
+            id: descriptor.agentId,
+            before: descriptor.before.effective,
+            watch,
+            ...state.reloadTiming,
+          })
+        : await verifyReload({
+            context: reloadContext,
+            id: descriptor.agentId,
+            saved: descriptor.saved,
+            before: descriptor.before,
+            watch,
+            ...state.reloadTiming,
+          })
+    if (!verified.verified) {
+      return {
+        status: "reload-unconfirmed",
+        path: descriptor.path,
+        hash: descriptor.hash,
+        backupPath: descriptor.backupPath,
+        message: verified.reason ?? "The host did not confirm the configuration reload.",
+        recheck: descriptor,
+      }
+    }
+    return {
+      status: "saved",
+      path: descriptor.path,
+      hash: descriptor.hash,
+      backupPath: descriptor.backupPath,
+      created: false,
+      masked: verified.masked,
+      effective: verified.effective,
+      warning: verified.masked ? maskedWarning(descriptor.kind) : null,
+    }
+  } catch (error) {
+    return recheckFailure(descriptor.path, error instanceof Error ? error.message : String(error), descriptor.backupPath)
+  } finally {
+    watch?.dispose()
   }
 }
 
 async function removeProfile(ctx: ServerContext, state: ManagerState, input: RemoveInput): Promise<SaveResult> {
-  const snapshot = await buildSnapshotFor(ctx, state)
+  const { snapshot, sources } = await buildSnapshotWithSourcesFor(ctx, state)
   const agent = snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.id.toLowerCase())
   if (!agent) {
     return {
@@ -353,6 +394,7 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
     return { status: "read-only", path: input.targetPath, reason: "The server configuration is not writable by the server process." }
   }
 
+  const beforeOwned = preWriteOwnedEntry(sources.documents, agent.id)
   const reloadContext = ctx as unknown as ReloadContext
   const watchHolder: { current: ReloadWatch | null } = { current: null }
   try {
@@ -393,6 +435,16 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
         hash: persisted.hash,
         backupPath: persisted.backupPath,
         message: verified.reason ?? "The host did not confirm the configuration reload.",
+        recheck: {
+          kind: "remove",
+          agentId: agent.id,
+          saved: null,
+          before: { effective: agent.effective, owned: beforeOwned },
+          path: persisted.path,
+          hash: persisted.hash,
+          backupPath: persisted.backupPath,
+          removed: true,
+        },
       }
     }
     return {
@@ -403,9 +455,7 @@ async function removeProfile(ctx: ServerContext, state: ManagerState, input: Rem
       created: false,
       masked: verified.masked,
       effective: verified.effective,
-      warning: verified.masked
-        ? "The global entry was removed, but a higher-precedence source still defines this agent."
-        : null,
+      warning: verified.masked ? maskedWarning("remove") : null,
     }
   } finally {
     watchHolder.current?.dispose()
