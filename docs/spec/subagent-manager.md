@@ -85,9 +85,9 @@ A new profile always uses `mode: "subagent"`. The manager does not edit `mode`, 
 - `description` is required and must not be empty.
 - The system prompt may be empty.
 
-Creating or renaming to a visible built-in ID opens that built-in as an override after confirmation. Hidden `title`, `summary`, and `compaction` agents are not listed or edited.
+Creating a new override for a visible built-in ID, or renaming an existing profile to a visible built-in ID, requires a dedicated confirmation view before Save proceeds. Cancelling confirmation returns to editing with the draft intact. Saving writes or opens the visible built-in agent as a global override. Hidden `title`, `summary`, and `compaction` agents are not listed or edited.
 
-A rename updates exact `action: "subagent"` permission references in the same global configuration. The UI warns that project, system, command, and other external references are not scanned.
+Renaming an existing profile requires confirmation with a clear warning that only exact same-config `action: "subagent"` references are updated; project, system, command, and other external references are not scanned or updated.
 
 ## Source rules
 
@@ -98,7 +98,7 @@ The manager writes JSONC. It does not create Markdown shadows.
 - If exactly one JSON or JSONC source owns the ID, edit that source in place.
 - If no global source defines the ID, create `opencode.jsonc` and add the profile.
 - If a Markdown-only source defines the ID, show the agent read-only with a manual migration note.
-- If more than one global source defines the ID, show the agent read-only, list every source path and the highest-precedence source, and block edit, rename, Delete, and Reset.
+- If more than one global source defines the ID, show the agent read-only with the read-only reason, list every contributing source path in precedence order, mark the highest-precedence source, and block edit, rename, Delete, and Reset.
 - If a V1-shaped entry owns the ID, show it read-only with a manual migration note.
 - If a project, system, or managed source supplies a different effective value, the global save still succeeds and the UI shows a warning with the effective result.
 
@@ -119,7 +119,7 @@ The profile form contains:
 - Permission summary with the rule count and an "Edit permissions" action.
 - Save, Cancel, and Delete or Reset actions.
 
-Read-only profiles show a banner that names the reason. Fields and destructive actions are disabled before Save can start.
+Read-only profiles show a banner that names the reason. A multi-source agent also lists every contributing source path in precedence order and marks the highest-precedence source. Fields and destructive actions are disabled before Save can start.
 
 ### Model picker
 
@@ -178,6 +178,8 @@ Rule composer:
 - `Esc` returns to the rule list without committing.
 
 Destructive actions require typing the agent ID, then `Enter`. Delete and Reset require this confirmation. A dirty draft requires confirmation before Cancel, Escape, or close.
+
+Saving a new override for a visible built-in ID, or renaming an existing profile to a visible built-in ID, opens a dedicated confirmation view before Save proceeds. Renaming any existing profile also opens that view with the unscanned-external-reference warning. In the confirmation view, `Enter` confirms Save and `Esc` returns to editing with the draft intact.
 
 Focus starts in the agent list. Opening an editor moves focus to the first field. Closing returns focus to the list.
 
@@ -291,7 +293,7 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - Reload timeout and unconfirmed state.
 - Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
 
-The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
+The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, confirm a built-in collision and rename warning, inspect a multi-source agent, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
 
 ## Acceptance criteria
 
@@ -301,7 +303,8 @@ The implementation is ready when all of these hold:
 - A built-in visible agent can be overridden and reset without losing unrelated settings.
 - A profile can inherit the parent model or pin an available model.
 - Permission rules can be added, edited, reordered, removed, and previewed.
-- A multi-source, Markdown-only, V1, or unsupported-platform agent cannot be written.
+- A multi-source, Markdown-only, V1, or unsupported-platform agent cannot be written; a multi-source agent lists every source path in precedence order and marks the highest-precedence source.
+- Creating or renaming to a visible built-in ID requires confirmation, renaming warns that external references are not scanned, and cancelling confirmation returns to editing with the draft intact.
 - A conflicting external edit is detected and never overwritten.
 - A failed replacement leaves the target unchanged or recoverable from a protected backup.
 - A save reports success only after reload verification.

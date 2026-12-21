@@ -12,8 +12,11 @@ import {
   emptyDraft,
   issueFor,
   localIssues,
+  orderedSources,
   readOnlyReason,
+  saveConfirmation,
   type Draft,
+  type SaveConfirmation,
 } from "./tui/draft.ts"
 import { availableModelValues, buildModelOptions, modelLabel, type ModelInfoLike } from "./tui/models.ts"
 import {
@@ -29,7 +32,7 @@ import {
 import { buildRemoveRequest, buildSaveRequest, type OperationRequest } from "./tui/operation.ts"
 
 type Focus = "list" | "id" | "description" | "model" | "system" | "permissions"
-type View = "main" | "model" | "permissions" | "confirm" | "discard" | "conflict" | "failure"
+type View = "main" | "model" | "permissions" | "confirm" | "save-confirm" | "discard" | "conflict" | "failure"
 
 const FIELD_ORDER: Focus[] = ["id", "description", "model", "system", "permissions"]
 const COMPOSER_HINT = "Tab next · ←/→ effect · Enter next/commit · Esc back"
@@ -126,6 +129,11 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   const readOnly = createMemo(() => {
     const snap = snapshot()
     return snap ? readOnlyReason(snap, selectedAgent()) : null
+  })
+  const pendingConfirmation = createMemo(() => saveConfirmation(draft(), selectedAgent()))
+  const displayedSources = createMemo(() => {
+    const agent = selectedAgent()
+    return agent !== null && agent.sources.length > 1 ? orderedSources(agent.sources) : []
   })
   const canSave = createMemo(() => snapshot() !== null && mode() === "edit" && !busy() && readOnly() === null && issues().length === 0)
   const canRetryFromFailure = createMemo(() => view() === "failure" && canSave())
@@ -358,6 +366,23 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       if (first) setStatus(first.message)
       return
     }
+    if (saveConfirmation(draft(), selectedAgent()) !== null) {
+      setView("save-confirm")
+      return
+    }
+    await performSave()
+  }
+
+  async function confirmSave() {
+    if (busy() || !canSave()) return
+    setView("main")
+    await performSave()
+  }
+
+  async function performSave() {
+    if (busy()) return
+    const snap = snapshot()
+    if (!snap) return
     const request = buildSaveRequest({ draft: draft(), agent: selectedAgent(), snapshot: snap })
     setBusy(true)
     setStatus("Saving…")
@@ -481,7 +506,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
       closePermissionEditor()
       return
     }
-    if (view() === "confirm") {
+    if (view() === "confirm" || view() === "save-confirm") {
       setView("main")
       return
     }
@@ -658,8 +683,13 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
           !busy() &&
           ((view() === "main" && focus() === "list") ||
             (view() === "permissions" && (permEditing() === "list" || composerEffectFocused())) ||
+            view() === "save-confirm" ||
             view() === "discard"),
         run: () => {
+          if (view() === "save-confirm") {
+            void confirmSave()
+            return
+          }
           if (view() === "discard") {
             discardDraft()
             return
@@ -873,6 +903,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
   function StatusBar() {
     const hints = createMemo(() => {
       if (busy()) return "Please wait…"
+      if (view() === "save-confirm") return "Enter confirm save · Esc return to editing"
       if (view() === "model") return "Type to filter · ↑↓ select · Enter choose · Esc close"
       if (view() === "permissions") {
         return permEditing() === "compose"
@@ -906,10 +937,22 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     const issue = (field: "id" | "description" | "model" | "permissions" | "document") => issueFor(issues(), field)
     return (
       <box flexDirection="column" flexGrow={1} gap={1}>
-        <Show when={mode() === "edit" && readonly !== null}>
+        <Show when={readonly !== null && (mode() === "edit" || agent !== null)}>
           <text fg={colors.warning} wrapMode="word">
             Read-only: {readonly}
           </text>
+        </Show>
+        <Show when={displayedSources().length > 0}>
+          <Field label="Sources (precedence order, lowest to highest)">
+            <For each={displayedSources()}>
+              {(source, index) => (
+                <text fg={source.highest ? colors.warning : colors.text} wrapMode="word">
+                  {index() + 1}. {source.path}
+                  {source.highest ? " (highest precedence)" : ""}
+                </text>
+              )}
+            </For>
+          </Field>
         </Show>
         <Show when={mode() === "browse" && agent === null}>
           <text fg={colors.muted}>Select an agent, or press n to create one.</text>
@@ -1267,6 +1310,23 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
           </Show>
         </Show>
 
+        <Show when={view() === "save-confirm"}>
+          <text fg={colors.text}>{confirmSaveTitle(pendingConfirmation())}</text>
+          <Show when={pendingConfirmation()?.builtInTarget}>
+            <text fg={colors.warning} wrapMode="word">
+              Saving writes a global override for the visible built-in agent "{draft().id}". The built-in definition stays bundled; this entry overrides it and can be reset later.
+            </text>
+          </Show>
+          <Show when={pendingConfirmation()?.rename}>
+            <text fg={colors.warning} wrapMode="word">
+              Renaming "{selectedAgent()?.id ?? ""}" to "{draft().id}" updates only exact same-config action: "subagent" references in the same global configuration. Project, system, command, and other external references are not scanned or updated.
+            </text>
+          </Show>
+          <text fg={colors.muted} wrapMode="word">
+            Press Enter to save, or Esc to return to editing. The draft is kept.
+          </text>
+        </Show>
+
         <Show when={view() === "discard"}>
           <text fg={colors.text}>Discard unsaved changes?</text>
           <text fg={colors.warning}>The draft will be discarded. Press Enter to discard or Esc to keep editing.</text>
@@ -1306,6 +1366,13 @@ function clampOffset(index: number, offset: number, rows: number, total: number)
   if (index < offset) return index
   if (index >= offset + rows) return Math.min(index - rows + 1, total - rows)
   return offset
+}
+
+function confirmSaveTitle(confirmation: SaveConfirmation | null): string {
+  if (confirmation?.builtInTarget && confirmation.rename) return "Confirm rename to built-in agent"
+  if (confirmation?.builtInTarget) return "Confirm built-in override"
+  if (confirmation?.rename) return "Confirm rename"
+  return "Confirm save"
 }
 
 function permissionSummary(rules: readonly PermissionRule[]): string {
