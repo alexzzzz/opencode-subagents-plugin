@@ -1,4 +1,4 @@
-import { isBuiltinAgentID, validateProfile, type ValidationIssue } from "../identity.ts"
+import { isBuiltinAgentID, ownedAgentID, validateProfile, type ValidationIssue } from "../identity.ts"
 import type { AgentState, SnapshotOutput, SourceRef } from "../rpc.ts"
 import type { AgentProfile, PermissionRule } from "../types.ts"
 
@@ -10,7 +10,7 @@ export type SaveConfirmation = Readonly<{
 }>
 
 export function saveConfirmation(draft: Draft, agent: AgentState | null): SaveConfirmation | null {
-  const originalId = agent !== null && agent.sources.length > 0 ? agent.id : null
+  const originalId = ownedAgentID(agent)
   const rename = originalId !== null && draft.id !== originalId
   const builtInTarget = (originalId === null || rename) && isBuiltinAgentID(draft.id)
   if (!builtInTarget && !rename) return null
@@ -58,7 +58,11 @@ export function draftEquals(left: Draft, right: Draft): boolean {
 }
 
 export function readOnlyReason(snapshot: SnapshotOutput, agent: AgentState | null): string | null {
-  if (agent?.readOnlyReason) return agent.readOnlyReason
+  if (agent !== null) {
+    if (agent.readOnlyReason) return agent.readOnlyReason
+    if (!snapshot.native.available) return snapshot.native.error ?? "The native ReplaceFileW helper is unavailable."
+    return null
+  }
   if (snapshot.config.readOnlyReason) return snapshot.config.readOnlyReason
   if (!snapshot.native.available) return snapshot.native.error ?? "The native ReplaceFileW helper is unavailable."
   return null
@@ -70,7 +74,7 @@ export function localIssues(
   snapshot: SnapshotOutput,
   availableModels: ReadonlySet<string>,
 ): ValidationIssue[] {
-  const originalId = agent !== null && agent.sources.length > 0 ? agent.id : null
+  const originalId = ownedAgentID(agent)
   const existingIDs = snapshot.agents.flatMap((candidate) => candidate.sources.map((source) => source.id))
   const issues = validateProfile(draft, { originalId, existingIDs })
   if (draft.model !== null && !availableModels.has(draft.model)) {

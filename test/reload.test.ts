@@ -447,6 +447,7 @@ describe("removal and reset reload verification", () => {
       context: ctx,
       id: "reviewer",
       before: snapshot,
+      kind: "remove",
       watch,
       timeoutMs: 100,
       pollMs: 10,
@@ -464,6 +465,7 @@ describe("removal and reset reload verification", () => {
       context: ctx,
       id: "reviewer",
       before: effective(),
+      kind: "remove",
       timeoutMs: 100,
       pollMs: 1,
     })
@@ -478,12 +480,29 @@ describe("removal and reset reload verification", () => {
       context: ctx,
       id: "reviewer",
       before: snapshot,
+      kind: "remove",
       timeoutMs: 30,
       pollMs: 10,
       ...fakeClock(),
     })
     expect(result.verified).toBe(false)
     expect(result.reason).toContain("did not confirm")
+  })
+
+  test("reports a removal as unconfirmed when a changed agent is still present", async () => {
+    const snapshot = effective()
+    const ctx = context(effective({ description: "Changed elsewhere" }))
+    const result = await verifyRemoval({
+      context: ctx,
+      id: "reviewer",
+      before: snapshot,
+      kind: "remove",
+      timeoutMs: 30,
+      pollMs: 10,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(false)
+    expect(result.effective?.description).toBe("Changed elsewhere")
   })
 
   test("confirms a built-in reset when the bundled agent differs only in empty or null fields", async () => {
@@ -506,6 +525,7 @@ describe("removal and reset reload verification", () => {
       context: ctx,
       id: "general",
       before: snapshot,
+      kind: "reset",
       timeoutMs: 100,
       pollMs: 1,
     })
@@ -522,6 +542,7 @@ describe("removal and reset reload verification", () => {
       context: ctx,
       id: "general",
       before: snapshot,
+      kind: "reset",
       timeoutMs: 100,
       pollMs: 1,
     })
@@ -529,16 +550,62 @@ describe("removal and reset reload verification", () => {
     expect(result.masked).toBe(false)
   })
 
-  test("confirms a removal when the pre-removal effective snapshot was absent", async () => {
+  test("confirms a reset when the effective agent disappears", async () => {
+    const ctx = context(null)
+    const result = await verifyRemoval({
+      context: ctx,
+      id: "general",
+      before: effective({ id: "general", description: "General", model: null, system: "", permissions: [] }),
+      kind: "reset",
+      timeoutMs: 100,
+      pollMs: 1,
+    })
+    expect(result.verified).toBe(true)
+    expect(result.effective).toBeNull()
+  })
+
+  test("reports a reset as unconfirmed when stale effective state remains unchanged", async () => {
+    const snapshot = effective({ id: "general", description: "General", model: null, system: "", permissions: [] })
+    const ctx = context(snapshot)
+    const result = await verifyRemoval({
+      context: ctx,
+      id: "general",
+      before: snapshot,
+      kind: "reset",
+      timeoutMs: 30,
+      pollMs: 10,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(false)
+    expect(result.reason).toContain("did not confirm")
+  })
+
+  test("confirms a removal when the pre-removal effective snapshot was absent and the agent stays absent", async () => {
     const ctx = context(null)
     const result = await verifyRemoval({
       context: ctx,
       id: "reviewer",
       before: null,
+      kind: "remove",
       timeoutMs: 100,
       pollMs: 1,
     })
     expect(result.verified).toBe(true)
+  })
+
+  test("does not confirm a removal when the pre-removal snapshot was absent and an agent is present", async () => {
+    const ctx = context(effective())
+    const result = await verifyRemoval({
+      context: ctx,
+      id: "reviewer",
+      before: null,
+      kind: "remove",
+      timeoutMs: 30,
+      pollMs: 10,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(false)
+    expect(result.effective).not.toBeNull()
   })
 
   test("disposes the watcher when removal verification ends unconfirmed", async () => {
@@ -549,6 +616,7 @@ describe("removal and reset reload verification", () => {
       context: ctx,
       id: "reviewer",
       before: snapshot,
+      kind: "remove",
       watch,
       timeoutMs: 50,
       pollMs: 10,

@@ -1,3 +1,6 @@
+import type { z } from "zod"
+import type { OwnedAgentEntrySchema } from "./rpc.ts"
+
 export type PermissionEffect = "allow" | "ask" | "deny"
 
 export type PermissionRule = {
@@ -25,10 +28,5 @@ export type EffectiveAgent = {
 }
 
 /** Owned fields of a global agent entry; null system means the key is absent and inherits. */
-export type OwnedAgentEntry = {
-  description: string
-  model: string | null
-  system: string | null
-  permissions: PermissionRule[]
-}
+export type OwnedAgentEntry = z.infer<typeof OwnedAgentEntrySchema>
 

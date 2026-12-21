@@ -1,6 +1,6 @@
 # @alexzzzz/opencode-subagents-plugin
 
-An OpenCode V2 TUI plugin for managing global subagent profiles. The plugin creates, edits, resets, and deletes profiles, selects models, edits system prompts, and edits ordered permission rules. It edits the owning global JSONC document in place, keeps comments and unrelated settings, and reports success only after the server confirms the configuration reload.
+An OpenCode V2 TUI plugin for managing global subagent profiles. The plugin creates, edits, resets, and deletes profiles, selects models, edits system prompts, and edits ordered permission rules. It edits the owning global JSONC document in place, keeps comments and unrelated settings, and reports a changed save as successful only after the server confirms the configuration reload; an unchanged save writes nothing and claims no reload.
 
 Status: implemented on `main`. The MVP targets a Windows x64 OpenCode server and loads from a private local plugin directory. It does not publish to a public registry.
 
@@ -26,7 +26,7 @@ Restart OpenCode, open the command palette, and run the Subagent Manager command
 
 - Lists built-in and custom agents with their kind, model, rule count, and read-only state.
 - Edits the ID, description, model, system prompt, and ordered permission rules, cycling each rule's effect through `allow`, `ask`, and `deny` while action and resource stay free-form.
-- Creates a new `opencode.jsonc` when no global JSON or JSONC source exists, using the native helper's exclusive protected creation so a target that appears first is a conflict and keeps its content untouched.
+- Creates `opencode.jsonc` when no global source defines the profile ID, including when only `opencode.json` exists, using the native helper's exclusive protected creation so a target that appears first is a conflict and keeps its content untouched.
 - Resets a built-in override, or deletes a custom entry after typing its ID.
 - Shows a read-only effective preview that is explicitly an approximation.
 - Publishes an existing file through a same-directory temporary file and `ReplaceFileW`, keeps the last three backups, and verifies content hashes, the DACL, and the host reload. New files are created exclusively with a protected DACL, written and flushed, verified by hash, and never published with a plain filesystem rename.

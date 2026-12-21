@@ -977,6 +977,96 @@ describe("configuration writability", () => {
     expect(readdirSync(f.configDir)).toEqual(["keep.txt"])
   })
 
+  test("probes the default target directory for a new profile when opencode.json exists", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const native = createFakeNativeHelper()
+    const f = await fixture({ files: { "opencode.json": text }, nativeHelper: native })
+
+    const snapshot = await f.handlers.snapshot({})
+
+    expect(snapshot.config.writable).toBe(true)
+    expect(snapshot.config.readOnlyReason).toBeNull()
+    expect(native.writeAttempts).toBeGreaterThan(0)
+    expect(path.dirname(native.lastTemporary!)).toBe(f.configDir)
+    expect(path.basename(native.lastTemporary!)).toStartWith(".subagents-write-probe-")
+    expect(readdirSync(f.configDir)).toEqual(["opencode.json"])
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    const reviewer = snapshot.agents.find((agent) => agent.id === "reviewer")
+    expect(reviewer?.editable).toBe(true)
+    expect(reviewer?.readOnlyReason).toBeNull()
+  })
+
+  test("reports a missing default target in an unwritable directory as read-only even when opencode.json exists", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const native = createFakeNativeHelper({
+      writeError: (pathname) => (path.basename(pathname).startsWith(".subagents-write-probe-") ? 5 : undefined),
+    })
+    const f = await fixture({ files: { "opencode.json": text }, nativeHelper: native })
+
+    const snapshot = await f.handlers.snapshot({})
+
+    expect(snapshot.config.writable).toBe(false)
+    expect(snapshot.config.readOnlyReason).toBe("The server configuration is not writable by the server process.")
+    expect(native.writeAttempts).toBeGreaterThan(0)
+    expect(readdirSync(f.configDir)).toEqual(["opencode.json"])
+    const reviewer = snapshot.agents.find((agent) => agent.id === "reviewer")
+    expect(reviewer?.editable).toBe(true)
+    expect(reviewer?.readOnlyReason).toBeNull()
+
+    const saved = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: null,
+    })
+    expect(saved).toEqual({
+      status: "read-only",
+      path: f.defaultPath,
+      reason: "The server configuration is not writable by the server process.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(readFileSync(f.jsonPath, "utf8")).toBe(text)
+    expect(readdirSync(f.configDir)).toEqual(["opencode.json"])
+    expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test.skipIf(!daclDenySupported)("reports a missing default target in a DACL-denied directory as read-only when opencode.json exists", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const f = await fixture({ files: { "opencode.json": text } })
+    try {
+      expect(denyWriteAcl(f.configDir)).toBe(true)
+      const snapshot = await f.handlers.snapshot({})
+      expect(snapshot.config.writable).toBe(false)
+      expect(snapshot.config.readOnlyReason).toBe("The server configuration is not writable by the server process.")
+
+      const saved = await f.handlers.save({
+        id: "writer",
+        originalId: null,
+        description: "Writes",
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.defaultPath,
+        baseHash: null,
+      })
+      expect(saved.status).toBe("read-only")
+      if (saved.status === "read-only") {
+        expect(saved.reason).toBe("The server configuration is not writable by the server process.")
+      }
+      expect(existsSync(f.jsoncPath)).toBe(false)
+      expect(readdirSync(f.configDir)).toEqual(["opencode.json"])
+      expect(readFileSync(f.jsonPath, "utf8")).toBe(text)
+      expect(f.host.reloadCalls).toBe(0)
+    } finally {
+      restoreAcl(f.configDir)
+    }
+  }, 20_000)
+
   test("does not remove an existing path when the directory probe fails to create one", async () => {
     let probed: string | null = null
     const native = createFakeNativeHelper({
@@ -1630,6 +1720,39 @@ describe("server reload verification", () => {
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
+  test("reports custom removal unconfirmed when a changed agent is still present", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } }, null, 2) + "\n"
+    const changed = {
+      id: "reviewer",
+      description: "Changed elsewhere",
+      model: null,
+      system: null,
+      mode: "subagent" as const,
+      hidden: false,
+      permissions: [],
+    }
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: (host) => host.setAgent(changed),
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.remove({
+      id: "reviewer",
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("reload-unconfirmed")
+    if (result.status !== "reload-unconfirmed") return
+    expect(result.recheck.kind).toBe("remove")
+    expect(result.recheck.before.effective?.description).toBe("Reviews")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+
+    const recheck = await f.handlers.recheck({ descriptor: result.recheck })
+    expect(recheck.status).toBe("reload-unconfirmed")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
   test("reports a masked removal warning after an observed event when stale state remains", async () => {
     const text = JSON.stringify(
       {
@@ -1927,7 +2050,7 @@ describe("server recheck after unconfirmed operations", () => {
     expect(removed.status).toBe("reload-unconfirmed")
     if (removed.status !== "reload-unconfirmed") return
     const expectedHash = sha256Text(readFileSync(f.jsoncPath, "utf8"))
-    expect(removed.recheck.kind).toBe("remove")
+    expect(removed.recheck.kind).toBe("reset")
     expect(removed.recheck.removed).toBe(true)
     expect(removed.recheck.before.effective?.system).toBe("")
     expect(removed.recheck.before.effective?.model).toBeNull()

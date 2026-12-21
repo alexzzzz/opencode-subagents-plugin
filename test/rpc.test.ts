@@ -90,10 +90,22 @@ const removeDescriptor: RecheckDescriptor = {
   removed: true,
 }
 
+const resetDescriptor: RecheckDescriptor = {
+  kind: "reset",
+  agentId: "general",
+  saved: null,
+  before: { effective: null, owned: null },
+  path: "opencode.jsonc",
+  hash: "h",
+  backupPath: "backup",
+  removed: true,
+}
+
 describe("RPC contract", () => {
-  test("parses recheck input with a save or remove descriptor from the method schema", () => {
+  test("parses recheck input with a save, remove, or reset descriptor from the method schema", () => {
     expect(RecheckInputSchema.parse({ descriptor: saveDescriptor })).toEqual({ descriptor: saveDescriptor })
     expect(RecheckInputSchema.parse({ descriptor: removeDescriptor })).toEqual({ descriptor: removeDescriptor })
+    expect(RecheckInputSchema.parse({ descriptor: resetDescriptor })).toEqual({ descriptor: resetDescriptor })
     expect(SubagentManagerRpc.methods.recheck.input).toBe(RecheckInputSchema)
   })
 
@@ -104,6 +116,8 @@ describe("RPC contract", () => {
     expect(RecheckInputSchema.safeParse({ descriptor: { ...saveDescriptor, saved: null } }).success).toBe(false)
     expect(RecheckInputSchema.safeParse({ descriptor: { ...removeDescriptor, saved: saveDescriptor.saved } }).success).toBe(false)
     expect(RecheckInputSchema.safeParse({ descriptor: { ...removeDescriptor, removed: false } }).success).toBe(false)
+    expect(RecheckInputSchema.safeParse({ descriptor: { ...resetDescriptor, saved: saveDescriptor.saved } }).success).toBe(false)
+    expect(RecheckInputSchema.safeParse({ descriptor: { ...resetDescriptor, removed: false } }).success).toBe(false)
   })
 
   test("accepts every save-result variant", () => {

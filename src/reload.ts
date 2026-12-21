@@ -88,11 +88,15 @@ export type VerifyReloadResult = {
   eventObserved: boolean
 }
 
+export type VerifyRemovalKind = "remove" | "reset"
+
 export type VerifyRemovalInput = ReloadWaitOptions & {
   context: ReloadContext
   id: string
   /** Effective agent before removal or reset, or null when it was absent. */
   before: EffectiveAgent | null
+  /** Custom-agent removal confirms only absence; built-in reset confirms absence or a changed effective agent. */
+  kind: VerifyRemovalKind
   watch?: ReloadWatch
 }
 
@@ -192,7 +196,7 @@ export async function verifyReload(input: VerifyReloadInput): Promise<VerifyRelo
 }
 
 export async function verifyRemoval(input: VerifyRemovalInput): Promise<VerifyReloadResult> {
-  const { context, id, before, watch, timeoutMs, pollMs, settleMs, sleep, now } = input
+  const { context, id, before, kind, watch, timeoutMs, pollMs, settleMs, sleep, now } = input
   return waitForReload({
     context,
     id,
@@ -202,9 +206,15 @@ export async function verifyRemoval(input: VerifyRemovalInput): Promise<VerifyRe
     settleMs,
     sleep,
     now,
-    matches: (latest) => latest === null || !effectiveAgentsEqual(before, latest),
+    matches: (latest) => removalMatches(kind, before, latest),
     maskedReason: "The host reloaded the configuration, but a higher-precedence source still defines this agent.",
   })
+}
+
+function removalMatches(kind: VerifyRemovalKind, before: EffectiveAgent | null, latest: EffectiveAgent | null): boolean {
+  if (latest === null) return true
+  if (kind === "remove") return false
+  return !effectiveAgentsEqual(before, latest)
 }
 
 function savedEntryMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {

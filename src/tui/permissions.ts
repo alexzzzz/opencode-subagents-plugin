@@ -20,21 +20,20 @@ export function composerRule(composer: RuleComposer): PermissionRule {
   return { action: composer.action, resource: composer.resource, effect: composer.effect }
 }
 
+export function composerEffectIssue(effect: string): string | null {
+  return effect === "allow" || effect === "ask" || effect === "deny" ? null : "Effect must be allow, ask, or deny."
+}
+
 export function composerIssue(
-  composer: { action: string; resource: string; effect: string },
+  composer: RuleComposer,
   rules: readonly PermissionRule[],
   editingIndex: number | null,
 ): string | null {
   if (composer.action.trim() === "") return "Action is required."
   if (composer.resource.trim() === "") return "Resource is required."
-  if (composer.effect !== "allow" && composer.effect !== "ask" && composer.effect !== "deny") {
-    return "Effect must be allow, ask, or deny."
-  }
-  const candidate: PermissionRule = {
-    action: composer.action,
-    resource: composer.resource,
-    effect: composer.effect,
-  }
+  const effectIssue = composerEffectIssue(composer.effect)
+  if (effectIssue !== null) return effectIssue
+  const candidate = composerRule(composer)
   const key = permissionKey(candidate)
   const duplicate = rules.some((rule, index) => index !== editingIndex && permissionKey(rule) === key)
   if (duplicate) return "An identical permission rule already exists."

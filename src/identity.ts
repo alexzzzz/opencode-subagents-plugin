@@ -32,6 +32,11 @@ export function normalizeAgentID(id: string): string {
   return id.trim().toLowerCase()
 }
 
+/** Returns the agent ID only when a global source currently owns its entry. */
+export function ownedAgentID(agent: { id: string; sources: readonly unknown[] } | null): string | null {
+  return agent !== null && agent.sources.length > 0 ? agent.id : null
+}
+
 export function isValidNewAgentID(id: string): boolean {
   return id.length <= MAX_AGENT_ID_LENGTH && AGENT_ID_PATTERN.test(id)
 }

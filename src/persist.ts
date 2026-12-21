@@ -275,6 +275,9 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
     }
     const after = await readCurrent(input.targetPath)
     if (!after.exists || after.hash !== newHash) {
+      // Creation succeeded above on a path that did not exist, so this file is
+      // this attempt's failed output; remove it and leave unrelated files alone.
+      await removeIfExists(input.targetPath)
       return failed(input.targetPath, "verify", "The new configuration hash does not match the written content.", null, null, true)
     }
     return {
