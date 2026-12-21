@@ -46,10 +46,10 @@ The MVP excludes:
 
 The package has four parts:
 
-1. A server plugin owns validation, source discovery, locking, backup, JSONC edits, atomic replacement, and reload verification.
+1. A server plugin owns validation, source discovery, locking, backup, JSONC edits, exclusive protected creation, atomic replacement, and reload verification.
 2. A TUI plugin renders the dialog, collects edits, and calls the server through RPC.
 3. A shared RPC contract defines the request and response types used by both parts.
-4. A small native helper calls Windows `ReplaceFileW` for ACL-preserving replacement.
+4. A small native helper creates protected files exclusively and calls Windows `ReplaceFileW` for ACL-preserving replacement.
 
 The package name is `@alexzzzz/opencode-subagents-plugin`. It loads from a private local plugin directory. It is not published to a public registry in the MVP.
 
@@ -96,7 +96,7 @@ OpenCode global configuration can contribute agents from `opencode.json`, `openc
 The manager writes JSONC. It does not create Markdown shadows.
 
 - If exactly one JSON or JSONC source owns the ID, edit that source in place.
-- If no global source defines the ID, create `opencode.jsonc` and add the profile.
+- If no global source defines the ID, create `opencode.jsonc` with the native helper's exclusive, protected creation.
 - If a Markdown-only source defines the ID, show the agent read-only with a manual migration note.
 - If more than one global source defines the ID, show the agent read-only with the read-only reason, list every contributing source path in precedence order, mark the highest-precedence source, and block edit, rename, Delete, and Reset.
 - If a V1-shaped entry owns the ID, show it read-only with a manual migration note.
@@ -196,22 +196,22 @@ Save is one server-side transaction:
 3. Re-read the target and compare its content hash with the hash from the edit session.
 4. Apply targeted `jsonc-parser.modify` edits at the exact agent paths.
 5. Reparse the result and compare the parsed before and after objects. Only intended paths may change.
-6. Create a protected backup with a non-config suffix.
-7. Write a same-directory temporary file with a protected DACL.
-8. Flush the file.
-9. Replace the target with `ReplaceFileW` through the native helper.
-10. Verify the target hash and DACL.
-11. Wait for the host configuration reload and verify the effective agent.
+6. Publish the edited document using the path that matches whether the target exists.
+7. Wait for the host configuration reload and verify the effective agent.
+
+An existing target is published by creating a protected backup with a non-config suffix, writing a same-directory temporary file with a protected DACL, flushing it, replacing the target with `ReplaceFileW` through the native helper, and verifying the target hash and DACL against the written content and the backup.
+
+A missing target is created directly at its path by the native helper's exclusive protected creation operation (`CREATE_NEW` with a protected DACL), which writes and flushes the content. The server then verifies the resulting target hash. If the target exists when creation is attempted, the save returns a conflict and leaves the external file untouched. A failed attempt removes only output created by that attempt. Plain filesystem rename is never used to publish the new configuration.
 
 The dialog is busy for the whole operation. Duplicate Save, field edits, Cancel, and close are disabled until it settles.
 
 ### Conflict
 
-If the content hash changes before commit, abort without writing. Keep the draft in memory and show a "config changed on disk" state. Offer Reload, with a confirmation that the draft will be discarded, or Cancel. Never merge automatically.
+If the content hash changes before commit, or a missing target appears before exclusive creation, abort without overwriting. Keep the draft in memory and show a "config changed on disk" state. Offer Reload, with a confirmation that the draft will be discarded, or Cancel. Never merge automatically.
 
 ### Write failure
 
-A lock, backup, or replacement failure is a failed save. The target remains unchanged or is restored from the backup when that is safe. Show the exact path and error, and offer retry after the cause is fixed.
+A lock, backup, replacement, or exclusive creation failure is a failed save. The target remains unchanged or is restored from the backup when that is safe. Failed exclusive creation removes only its own partial output, and any external file at the target is never deleted. Show the exact path and error, and offer retry after the cause is fixed.
 
 ### Reload not confirmed
 
@@ -225,6 +225,7 @@ A successful global save remains saved when a project, system, or managed source
 
 - Use `jsonc-parser` `modify` and `applyEdits` for targeted edits. Do not stringify the whole document.
 - Preserve comments, trailing commas, indentation, and line endings where practical.
+- A missing target configuration is created directly at its path through exclusive, protected creation. Existing targets use a same-directory temporary file, a protected backup, and `ReplaceFileW`. Plain filesystem rename is not used.
 - Keep a plugin-owned lock file next to the target with a PID and timestamp. Use an exclusive create and a stale-lock recovery path.
 - Keep the last three backups per configuration file. Use names such as `.subagents-<timestamp>.bak`.
 - Keep backups beside the config with the same protection as the target. Never write backups to the repository or logs.
@@ -234,7 +235,7 @@ A successful global save remains saved when a project, system, or managed source
 
 ## Native helper
 
-The helper is a small N-API addon with one operation. It calls `ReplaceFileW` with `dwReplaceFlags = 0` and returns the exact Win32 error code. It does not expose generic filesystem access.
+The helper is a small N-API addon with three operations: `writeTemporary` creates a file exclusively with a protected DACL, writes and flushes the bytes, and removes only its own failed output; `replaceFile` calls `ReplaceFileW` with `dwReplaceFlags = 0`; `sameDacl` compares the DACL entries of two paths. Every operation returns the exact Win32 error code. It does not expose generic filesystem access.
 
 Packaging:
 
@@ -245,9 +246,10 @@ Packaging:
 - Must load in both Node and Bun runtimes used by OpenCode.
 - If the addon is missing, fails to load, fails hash verification, is blocked by Windows or antivirus, or has an unsupported architecture, the plugin becomes read-only.
 
-Replacement behavior:
+Creation and replacement behavior:
 
-- Same-directory temporary file with a protected DACL.
+- Missing target: `writeTemporary` creates the target directly with `CREATE_NEW` and a protected DACL, writes and flushes the content, and the server verifies the resulting hash. An existing target returns a conflict and is never overwritten or deleted; only output created by a failed attempt is removed.
+- Existing target: same-directory temporary file with a protected DACL.
 - Retry sharing and lock violations 32 and 33 with delays of 50, 100, 200, and 400 ms.
 - Inspect errors 1175 and 1176 before retry. Route 1177 to recovery.
 - Never use `REPLACEFILE_IGNORE_ACL_ERRORS` or `REPLACEFILE_IGNORE_MERGE_ERRORS`.
@@ -289,7 +291,8 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - JSONC edits preserving comments and unrelated settings.
 - Semantic diff checks that reject unintended changes.
 - Lock acquisition, stale lock recovery, hash conflict, and backup retention.
-- Native helper replacement on Windows x64, including sharing violations and ACL equality.
+- Exclusive creation of a missing configuration, conflict when the target appears before publish, protected DACL and hash verification, and failure cleanup limited to owned output.
+- Native helper creation and replacement on Windows x64, including sharing violations and ACL equality.
 - Reload timeout and unconfirmed state.
 - Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
 
