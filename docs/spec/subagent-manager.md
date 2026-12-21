@@ -85,9 +85,9 @@ A new profile always uses `mode: "subagent"`. The manager does not edit `mode`, 
 - `description` is required and must not be empty.
 - The system prompt may be empty.
 
-Creating or renaming to a visible built-in ID opens that built-in as an override after confirmation. Hidden `title`, `summary`, and `compaction` agents are not listed or edited.
+Creating a new override for a visible built-in ID, or renaming an existing profile to a visible built-in ID, requires a dedicated confirmation view before Save proceeds. Cancelling confirmation returns to editing with the draft intact. Saving writes or opens the visible built-in agent as a global override. Hidden `title`, `summary`, and `compaction` agents are not listed or edited.
 
-A rename updates exact `action: "subagent"` permission references in the same global configuration. The UI warns that project, system, command, and other external references are not scanned.
+Renaming an existing profile requires confirmation with a clear warning that only exact same-config `action: "subagent"` references are updated; project, system, command, and other external references are not scanned or updated.
 
 ## Source rules
 
@@ -98,7 +98,7 @@ The manager writes JSONC. It does not create Markdown shadows.
 - If exactly one JSON or JSONC source owns the ID, edit that source in place.
 - If no global source defines the ID, create `opencode.jsonc` with the native helper's exclusive, protected creation.
 - If a Markdown-only source defines the ID, show the agent read-only with a manual migration note.
-- If more than one global source defines the ID, show the agent read-only, list every source path and the highest-precedence source, and block edit, rename, Delete, and Reset.
+- If more than one global source defines the ID, show the agent read-only with the read-only reason, list every contributing source path in precedence order, mark the highest-precedence source, and block edit, rename, Delete, and Reset.
 - If a V1-shaped entry owns the ID, show it read-only with a manual migration note.
 - If a project, system, or managed source supplies a different effective value, the global save still succeeds and the UI shows a warning with the effective result.
 
@@ -119,7 +119,7 @@ The profile form contains:
 - Permission summary with the rule count and an "Edit permissions" action.
 - Save, Cancel, and Delete or Reset actions.
 
-Read-only profiles show a banner that names the reason. Fields and destructive actions are disabled before Save can start.
+Read-only profiles show a banner that names the reason. A multi-source agent also lists every contributing source path in precedence order and marks the highest-precedence source. Fields and destructive actions are disabled before Save can start.
 
 ### Model picker
 
@@ -129,9 +129,9 @@ The model picker is a nested dialog with a search field. The first option is "In
 
 The permission editor is a nested dialog with two columns.
 
-The left column edits the profile rules in configuration order. Each row has action, resource, and effect fields plus move-up, move-down, and remove actions. New rules append to the end. A new rule starts blank, and Save stays disabled until action, resource, and effect are complete. An exact duplicate rule is rejected with an inline warning.
+The left column lists the profile rules in configuration order. Each row shows action, resource, and effect; the selected row is edited in a composer, new rules append to the end, and move-up, move-down, and remove actions change the list. A new rule starts with empty action and resource and effect `allow`. The composer cannot commit an empty action, an empty resource, or an exact duplicate rule, and shows the reason inline; the profile Save stays disabled while any rule is invalid or duplicated.
 
-The action field accepts known actions and free-form strings for plugin and MCP tools. `*` is an explicit option. The resource field is free-form, must not be empty, and accepts `*` and `?`. Hints depend on the selected action. The plugin does not validate that a path, command, URL, skill, or agent exists.
+The action field is a free-form non-empty string with no fixed action catalog, and it offers a selectable `*` wildcard action. The resource field is a free-form non-empty string and accepts `*` and `?` wildcards. The effect is chosen only by cycling through `allow`, `ask`, and `deny`; it is never free-typed, and no other value can enter the composer. There are no per-action hints, and the plugin does not validate that an action, path, command, URL, skill, or agent exists.
 
 The right column shows the effective preview. It is read-only and labelled as an approximation. It shows merged configured rules in order. It attributes no rule to a source and does not claim to include runtime approvals, saved approvals, plugin hooks, or managed policy.
 
@@ -164,12 +164,22 @@ Model picker:
 Permission editor:
 
 - `Up` and `Down` select a rule.
-- `a` focuses the new-rule composer.
+- `Enter` edits the selected rule.
+- `a` opens the new-rule composer.
 - `x` removes the selected rule.
 - `Shift+Up` and `Shift+Down` reorder the selected rule.
 - `Esc` closes.
 
+Rule composer:
+
+- `Tab` and `Shift+Tab` move between action, resource, and effect.
+- `Left` and `Right` cycle the effect through `allow`, `ask`, and `deny`; clicking the effect row also cycles it.
+- `Enter` moves to the next field, and commits from the effect field.
+- `Esc` returns to the rule list without committing.
+
 Destructive actions require typing the agent ID, then `Enter`. Delete and Reset require this confirmation. A dirty draft requires confirmation before Cancel, Escape, or close.
+
+Saving a new override for a visible built-in ID, or renaming an existing profile to a visible built-in ID, opens a dedicated confirmation view before Save proceeds. Renaming any existing profile also opens that view with the unscanned-external-reference warning. In the confirmation view, `Enter` confirms Save and `Esc` returns to editing with the draft intact.
 
 Focus starts in the agent list. Opening an editor moves focus to the first field. Closing returns focus to the list.
 
@@ -201,7 +211,7 @@ If the content hash changes before commit, or a missing target appears before ex
 
 ### Write failure
 
-A lock, backup, replacement, or exclusive creation failure is a failed save. The target remains unchanged or is restored from the backup when that is safe. Failed exclusive creation removed only its own partial output, and any external file at the target is never deleted. Show the exact path and error, and offer retry after the cause is fixed.
+A lock, backup, replacement, or exclusive creation failure is a failed save. The target remains unchanged or is restored from the backup when that is safe. Failed exclusive creation removes only its own partial output, and any external file at the target is never deleted. Show the exact path and error, and offer retry after the cause is fixed.
 
 ### Reload not confirmed
 
@@ -286,7 +296,7 @@ Automated tests should cover the failures that can corrupt configuration or lose
 - Reload timeout and unconfirmed state.
 - Read-only states for unsupported platform, missing helper, Markdown-only, V1, and multi-source agents.
 
-The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions, trigger a conflict, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
+The TUI is checked by hand in a terminal. Open the dialog, move through the list, edit a profile, choose a model, edit and reorder permissions including cycling effects and the wildcard action, trigger a conflict, confirm a built-in collision and rename warning, inspect a multi-source agent, and confirm a typed-ID delete. Check the layout at 120 and 80 columns.
 
 ## Acceptance criteria
 
@@ -296,7 +306,8 @@ The implementation is ready when all of these hold:
 - A built-in visible agent can be overridden and reset without losing unrelated settings.
 - A profile can inherit the parent model or pin an available model.
 - Permission rules can be added, edited, reordered, removed, and previewed.
-- A multi-source, Markdown-only, V1, or unsupported-platform agent cannot be written.
+- A multi-source, Markdown-only, V1, or unsupported-platform agent cannot be written; a multi-source agent lists every source path in precedence order and marks the highest-precedence source.
+- Creating or renaming to a visible built-in ID requires confirmation, renaming warns that external references are not scanned, and cancelling confirmation returns to editing with the draft intact.
 - A conflicting external edit is detected and never overwritten.
 - A failed replacement leaves the target unchanged or recoverable from a protected backup.
 - A save reports success only after reload verification.
