@@ -631,6 +631,88 @@ describe("server validation and conflicts", () => {
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
   })
 
+  test("retries a sharing violation while reading the default target and then saves", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } }, null, 2) + "\n"
+    const delays: number[] = []
+    let readCalls = 0
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      fileReadOptions: {
+        sleep: async (ms) => {
+          delays.push(ms)
+        },
+        read: async (pathname) => {
+          readCalls++
+          if (readCalls === 1) throw Object.assign(new Error("resource busy"), { code: "EBUSY" })
+          if (readCalls === 2) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" })
+          return readFileSync(pathname)
+        },
+      },
+    })
+    const result = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes docs",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(readCalls).toBe(3)
+    expect(delays).toEqual([50, 100])
+    expect(result.created).toBe(false)
+    expect(f.host.reloadCalls).toBe(1)
+    expect(readFileSync(f.jsoncPath, "utf8")).toContain("Writes docs")
+  })
+
+  test("reports a structured read failure after exhausting target read retries", async () => {
+    const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
+    const delays: number[] = []
+    let readCalls = 0
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      fileReadOptions: {
+        sleep: async (ms) => {
+          delays.push(ms)
+        },
+        read: async () => {
+          readCalls++
+          throw Object.assign(new Error("sharing violation"), { code: "EPERM" })
+        },
+      },
+    })
+    const result = await f.handlers.save({
+      id: "writer",
+      originalId: null,
+      description: "Writes docs",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.defaultPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result).toEqual({
+      status: "failed",
+      path: f.defaultPath,
+      stage: "read",
+      message: `Reading ${f.defaultPath} failed after 5 attempts: EPERM: sharing violation`,
+      win32Error: null,
+      backupPath: null,
+      recoveryRequired: false,
+    })
+    expect(readCalls).toBe(5)
+    expect(delays).toEqual([50, 100, 200, 400])
+    expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+    expect(readdirSync(f.configDir)).toEqual(["opencode.jsonc"])
+    expect(f.host.reloadCalls).toBe(0)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
   test("treats an identical save as a no-op without backup or reload", async () => {
     const text = `{
   "agents": {
@@ -1068,6 +1150,82 @@ describe("server read-only states", () => {
       expect(removed.reason).toContain("no global JSON or JSONC source")
     }
     expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses resetting a built-in without a global override when the native helper is unavailable", async () => {
+    const f = await fixture({
+      agents: [{ id: "general", description: "General", mode: "subagent", hidden: false }],
+      nativeHelper: null,
+    })
+    const snapshot = await f.handlers.snapshot({})
+    const general = snapshot.agents.find((agent) => agent.id === "general")
+    expect(general?.readOnlyReason).toContain("native ReplaceFileW helper is unavailable")
+
+    const result = await f.handlers.remove({ id: "general", targetPath: f.defaultPath, baseHash: null })
+    expect(result).toEqual({
+      status: "read-only",
+      path: f.defaultPath,
+      reason: "No global override exists to reset.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses resetting a built-in without a global override when the configuration is not writable", async () => {
+    const native = createFakeNativeHelper({ writeError: 5 })
+    const f = await fixture({
+      agents: [{ id: "general", description: "General", mode: "subagent", hidden: false }],
+      nativeHelper: native,
+    })
+    const snapshot = await f.handlers.snapshot({})
+    expect(snapshot.config.writable).toBe(false)
+
+    const result = await f.handlers.remove({ id: "general", targetPath: f.defaultPath, baseHash: null })
+    expect(result).toEqual({
+      status: "read-only",
+      path: f.defaultPath,
+      reason: "No global override exists to reset.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses removal of an effective-only custom agent with the no-global reason when the native helper is unavailable", async () => {
+    const f = await fixture({
+      agents: [{ id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false }],
+      nativeHelper: null,
+    })
+    const snapshot = await f.handlers.snapshot({})
+    const proj = snapshot.agents.find((agent) => agent.id === "proj")
+    expect(proj?.readOnlyReason).toContain("native ReplaceFileW helper is unavailable")
+
+    const removed = await f.handlers.remove({ id: "proj", targetPath: f.defaultPath, baseHash: null })
+    expect(removed).toEqual({
+      status: "read-only",
+      path: f.defaultPath,
+      reason: "This agent has no global JSON or JSONC source; it is defined only by project or system sources.",
+    })
+    expect(existsSync(f.jsoncPath)).toBe(false)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("refuses removal of an effective-only custom agent with the no-global reason when the configuration has a parse error", async () => {
+    const f = await fixture({
+      files: { "opencode.jsonc": "{ invalid" },
+      agents: [{ id: "proj", description: "Project agent", system: "Project prompt", mode: "subagent", hidden: false }],
+    })
+    const snapshot = await f.handlers.snapshot({})
+    const proj = snapshot.agents.find((agent) => agent.id === "proj")
+    expect(proj?.readOnlyReason).toContain("JSONC parse error")
+
+    const removed = await f.handlers.remove({ id: "proj", targetPath: f.jsoncPath, baseHash: null })
+    expect(removed).toEqual({
+      status: "read-only",
+      path: f.jsoncPath,
+      reason: "This agent has no global JSON or JSONC source; it is defined only by project or system sources.",
+    })
+    expect(readFileSync(f.jsoncPath, "utf8")).toBe("{ invalid")
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 

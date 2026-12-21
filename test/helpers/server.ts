@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { parseModelRef } from "../../src/identity.ts"
 import { isPlainObject, parseJsoncStrict } from "../../src/jsonc.ts"
+import type { FileReadOptions } from "../../src/file-read.ts"
 import type { LoadedNative, NativeHelper } from "../../src/native.ts"
 import type { ReloadWaitOptions } from "../../src/reload.ts"
 import type {
@@ -129,6 +130,7 @@ export type ServerFixtureOptions = {
   emitReloadEvent?: boolean
   onReload?: (host: FakeHost) => void | Promise<void>
   reloadTiming?: ReloadWaitOptions
+  fileReadOptions?: FileReadOptions
 }
 
 export type ServerFixture = {
@@ -280,7 +282,7 @@ export async function createServerFixture(options: ServerFixtureOptions = {}): P
       },
       async get({ agentID }: { agentID: string }) {
         const agent = current.get(agentID.toLowerCase())
-        if (!agent) throw new Error(`Agent "${agentID}" not found`)
+        if (!agent) throw Object.assign(new Error(`Agent "${agentID}" not found`), { _tag: "AgentNotFoundError" })
         return { data: cloneAgent(agent) }
       },
       async reload() {
@@ -360,7 +362,11 @@ export async function createServerFixture(options: ServerFixtureOptions = {}): P
       ? { available: true, error: null, sha256: "test-sha256" }
       : { available: false, error: "The native ReplaceFileW helper is unavailable.", sha256: null })
   const loadedNative: LoadedNative = { status: nativeStatus, helper: nativeHelper }
-  const plugin = createServerPlugin({ loadNative: async () => loadedNative, reloadTiming: options.reloadTiming })
+  const plugin = createServerPlugin({
+    loadNative: async () => loadedNative,
+    reloadTiming: options.reloadTiming,
+    fileReadOptions: options.fileReadOptions,
+  })
   const cleanupPlugin = await plugin.setup(context as never)
   if (serverHandlers === null) throw new Error("The server plugin did not register its RPC handlers.")
 

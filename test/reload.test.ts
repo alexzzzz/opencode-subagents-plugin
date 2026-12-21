@@ -80,7 +80,14 @@ function agentInfo(agent: EffectiveAgent): ReloadAgentInfo {
   }
 }
 
-function context(initial: EffectiveAgent | null): ReloadContext & {
+function agentNotFoundError(): Error & { _tag: "AgentNotFoundError" } {
+  return Object.assign(new Error("Agent not found"), { _tag: "AgentNotFoundError" as const })
+}
+
+function context(
+  initial: EffectiveAgent | null,
+  failGet?: (call: number) => unknown,
+): ReloadContext & {
   set(value: EffectiveAgent | null): void
   trigger(): void
   activeSubscriptions(): number
@@ -88,10 +95,13 @@ function context(initial: EffectiveAgent | null): ReloadContext & {
   let current = initial
   let pending: Array<(result: IteratorResult<{ type: string }>) => void> = []
   let active = 0
+  let getCalls = 0
   return {
     agent: {
       async get() {
-        if (current === null) throw new Error("not found")
+        const failure = failGet?.(++getCalls)
+        if (failure !== undefined) throw failure
+        if (current === null) throw agentNotFoundError()
         return { data: agentInfo(current) }
       },
       async list() {
@@ -471,6 +481,27 @@ describe("save reload verification", () => {
     expect(result.verified).toBe(false)
     expect(ctx.activeSubscriptions()).toBe(0)
   })
+
+  test("does not confirm a masked save while the host read is failing after an observed event", async () => {
+    const ctx = context(effective(), () => Object.assign(new Error("permission denied"), { code: "EACCES" }))
+    const watch = watchReload(ctx)
+    ctx.trigger()
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved,
+      before: before(),
+      watch,
+      timeoutMs: 100,
+      pollMs: 10,
+      settleMs: 30,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(false)
+    expect(result.masked).toBe(false)
+    expect(result.reason).toContain("permission denied")
+    expect(ctx.activeSubscriptions()).toBe(0)
+  })
 })
 
 describe("removal and reset reload verification", () => {
@@ -659,6 +690,82 @@ describe("removal and reset reload verification", () => {
       ...fakeClock(),
     })
     expect(result.verified).toBe(false)
+    expect(ctx.activeSubscriptions()).toBe(0)
+  })
+
+  test("retries a removal after a transient read error and confirms once the agent disappears", async () => {
+    let calls = 0
+    const ctx = context(null, (call) => {
+      calls = call
+      return call <= 2 ? Object.assign(new Error("resource busy"), { code: "EBUSY" }) : undefined
+    })
+    const result = await verifyRemoval({
+      context: ctx,
+      id: "reviewer",
+      before: effective(),
+      kind: "remove",
+      timeoutMs: 100,
+      pollMs: 10,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(true)
+    expect(result.effective).toBeNull()
+    expect(calls).toBe(3)
+  })
+
+  test("reports a removal as unconfirmed when the host read keeps failing", async () => {
+    const ctx = context(null, () => Object.assign(new Error("permission denied"), { code: "EACCES" }))
+    const result = await verifyRemoval({
+      context: ctx,
+      id: "reviewer",
+      before: effective(),
+      kind: "remove",
+      timeoutMs: 30,
+      pollMs: 10,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(false)
+    expect(result.masked).toBe(false)
+    expect(result.effective).toBeNull()
+    expect(result.reason).toContain("permission denied")
+  })
+
+  test("reports a reset as unconfirmed when the host read returns a permission error", async () => {
+    const snapshot = effective({ id: "general", description: "General", model: null, system: "", permissions: [] })
+    const ctx = context(snapshot, () => Object.assign(new Error("permission denied"), { code: "EACCES" }))
+    const result = await verifyRemoval({
+      context: ctx,
+      id: "general",
+      before: snapshot,
+      kind: "reset",
+      timeoutMs: 30,
+      pollMs: 10,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(false)
+    expect(result.masked).toBe(false)
+    expect(result.reason).toContain("permission denied")
+  })
+
+  test("does not confirm a masked reset while the host read is failing after an observed event", async () => {
+    const snapshot = effective({ id: "general", description: "General", model: null, system: "", permissions: [] })
+    const ctx = context(snapshot, () => Object.assign(new Error("permission denied"), { code: "EACCES" }))
+    const watch = watchReload(ctx)
+    ctx.trigger()
+    const result = await verifyRemoval({
+      context: ctx,
+      id: "general",
+      before: snapshot,
+      kind: "reset",
+      watch,
+      timeoutMs: 100,
+      pollMs: 10,
+      settleMs: 30,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(false)
+    expect(result.masked).toBe(false)
+    expect(result.reason).toContain("permission denied")
     expect(ctx.activeSubscriptions()).toBe(0)
   })
 })
