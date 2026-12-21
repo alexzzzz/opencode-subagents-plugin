@@ -100,11 +100,16 @@ export type VerifyRemovalInput = ReloadWaitOptions & {
   watch?: ReloadWatch
 }
 
+type ReloadObservation = {
+  eventObserved: boolean
+  settled: boolean
+}
+
 type WaitForReloadInput = ReloadWaitOptions & {
   context: ReloadContext
   id: string
   watch?: ReloadWatch
-  matches(latest: EffectiveAgent | null): boolean
+  matches(latest: EffectiveAgent | null, observation: ReloadObservation): boolean
   maskedReason: string
 }
 
@@ -152,10 +157,11 @@ async function waitForReload(input: WaitForReloadInput): Promise<VerifyReloadRes
       } else {
         readError = null
         latest = read.status === "found" ? read.agent : null
-        if (input.matches(latest)) {
+        const settled = eventAt !== null && now() - eventAt >= settleMs
+        if (input.matches(latest, { eventObserved, settled })) {
           return { verified: true, masked: false, effective: latest, reason: null, eventObserved }
         }
-        if (eventAt !== null && now() - eventAt >= settleMs) {
+        if (settled) {
           return {
             verified: true,
             masked: true,
@@ -211,7 +217,7 @@ export async function verifyReload(input: VerifyReloadInput): Promise<VerifyRelo
     settleMs,
     sleep,
     now,
-    matches: (latest) => latest !== null && savedEntryMatches(before, saved, latest),
+    matches: (latest, observation) => latest !== null && savedEntryMatches(before, saved, latest, observation),
     maskedReason: "The host reloaded the configuration, but the effective agent differs from the saved global entry.",
   })
 }
@@ -238,17 +244,31 @@ function removalMatches(kind: VerifyRemovalKind, before: EffectiveAgent | null, 
   return !effectiveAgentsEqual(before, latest)
 }
 
-function savedEntryMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
+function savedEntryMatches(
+  before: PreWriteState,
+  saved: OwnedAgentEntry,
+  current: EffectiveAgent,
+  observation: ReloadObservation,
+): boolean {
   if (current.description !== saved.description) return false
-  if (!modelMatches(before, saved, current)) return false
+  if (!modelMatches(before, saved, current, observation)) return false
   if (!systemMatches(before, saved, current)) return false
   return permissionsMatch(before, saved, current)
 }
 
-function modelMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
+function modelMatches(
+  before: PreWriteState,
+  saved: OwnedAgentEntry,
+  current: EffectiveAgent,
+  observation: ReloadObservation,
+): boolean {
   if (saved.model !== null) return modelRefEquals(current.model, saved.model)
   const previousOwned = before.owned?.model ?? null
-  if (previousOwned !== null) return !modelRefEquals(current.model, previousOwned)
+  if (previousOwned !== null) {
+    if (current.model === null) return true
+    if (modelRefEquals(current.model, previousOwned)) return observation.eventObserved && observation.settled
+    return false
+  }
   return modelRefEquals(current.model, before.effective?.model ?? null)
 }
 

@@ -1881,6 +1881,149 @@ describe("server reload verification", () => {
     expect(f.host.activeEventSubscriptions()).toBe(0)
   })
 
+  test("confirms an inherited-equal model reset after an observed reload event and settle window", async () => {
+    const text = JSON.stringify(
+      {
+        agents: {
+          reviewer: {
+            description: "Reviews",
+            mode: "subagent",
+            model: "anthropic/claude",
+            system: "Prompt",
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      emitReloadEvent: true,
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "Prompt",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.masked).toBe(false)
+    expect(result.warning).toBeNull()
+    expect(result.effective?.model).toBe("anthropic/claude")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("reports a masked warning for a model reset to inherit whose effective model differs after an observed event", async () => {
+    const text = JSON.stringify(
+      {
+        agents: {
+          reviewer: {
+            description: "Reviews",
+            mode: "subagent",
+            model: "anthropic/claude",
+            system: "Prompt",
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      emitReloadEvent: true,
+      onReload: (host) =>
+        host.setAgent({
+          id: "reviewer",
+          description: "Reviews",
+          model: { providerID: "openai", id: "gpt" },
+          system: "Prompt",
+          mode: "subagent",
+          hidden: false,
+          permissions: [],
+        }),
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "Prompt",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.masked).toBe(true)
+    expect(result.warning).toContain("higher-precedence")
+    expect(result.effective?.model).toBe("openai/gpt")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("confirms an unconfirmed inherited-equal model reset on recheck once the reload event arrives", async () => {
+    const text = JSON.stringify(
+      {
+        agents: {
+          reviewer: {
+            description: "Reviews",
+            mode: "subagent",
+            model: "anthropic/claude",
+            system: "Prompt",
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews",
+      model: null,
+      system: "Prompt",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("reload-unconfirmed")
+    if (result.status !== "reload-unconfirmed") return
+    expect(result.recheck.kind).toBe("save")
+    if (result.recheck.kind !== "save") return
+    expect(result.recheck.before.owned?.model).toBe("anthropic/claude")
+
+    const stale = await f.handlers.recheck({ agentId: "reviewer" })
+    expect(stale.status).toBe("reload-unconfirmed")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+
+    f.host.emitReloadEvent = true
+    const confirmed = await f.handlers.recheck({ agentId: "reviewer" })
+    expect(confirmed.status).toBe("saved")
+    if (confirmed.status !== "saved") return
+    expect(confirmed.masked).toBe(false)
+    expect(confirmed.warning).toBeNull()
+    expect(confirmed.effective?.model).toBe("anthropic/claude")
+    expect(confirmed.path).toBe(result.path)
+    expect(confirmed.hash).toBe(result.hash)
+    expect(confirmed.backupPath).toBe(result.backupPath)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
   test("reports reload-unconfirmed when removing all rules leaves the old rules effective", async () => {
     const text = JSON.stringify(
       {
