@@ -232,7 +232,10 @@ function modelMatches(before: PreWriteState, saved: OwnedAgentEntry, current: Ef
 }
 
 function systemMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
-  if (saved.system !== null) return current.system === saved.system
+  if (saved.system !== null) {
+    if (saved.system === "") return current.system === null || current.system === ""
+    return current.system === saved.system
+  }
   const previousOwned = before.owned?.system ?? null
   if (previousOwned !== null) return current.system !== previousOwned
   return current.system === (before.effective?.system ?? null)
@@ -241,23 +244,35 @@ function systemMatches(before: PreWriteState, saved: OwnedAgentEntry, current: E
 function permissionsMatch(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
   const savedRules = saved.permissions
   const previousOwned = before.owned?.permissions ?? []
+  const lowerRulesBefore = lowerSourceRules(before)
   if (savedRules.length > 0) {
     if (!containsInOrder(current.permissions, savedRules)) return false
-    return removedRulesAbsent(previousOwned, savedRules, current.permissions)
+    return removedRulesAbsent(previousOwned, savedRules, current.permissions, lowerRulesBefore)
   }
   if (previousOwned.length > 0) {
-    return removedRulesAbsent(previousOwned, [], current.permissions)
+    return removedRulesAbsent(previousOwned, [], current.permissions, lowerRulesBefore)
   }
   return permissionsEqual(current.permissions, before.effective?.permissions ?? [])
+}
+
+function lowerSourceRules(before: PreWriteState): PermissionRule[] {
+  const remaining = [...(before.effective?.permissions ?? [])]
+  for (const rule of before.owned?.permissions ?? []) {
+    const index = remaining.findIndex((candidate) => sameRule(candidate, rule))
+    if (index >= 0) remaining.splice(index, 1)
+  }
+  return remaining
 }
 
 function removedRulesAbsent(
   previousOwned: readonly PermissionRule[],
   savedRules: readonly PermissionRule[],
   effectiveRules: readonly PermissionRule[],
+  lowerRulesBefore: readonly PermissionRule[],
 ): boolean {
   for (const rule of previousOwned) {
     if (savedRules.some((savedRule) => sameRule(savedRule, rule))) continue
+    if (lowerRulesBefore.some((lowerRule) => sameRule(lowerRule, rule))) continue
     if (effectiveRules.some((effectiveRule) => sameRule(effectiveRule, rule))) return false
   }
   return true

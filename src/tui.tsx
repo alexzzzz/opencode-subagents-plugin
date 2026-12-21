@@ -458,7 +458,7 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
     setBusy(true)
     setStatus("Rechecking reload…")
     try {
-      const result = await rpc.recheck({ descriptor })
+      const result = await rpc.recheck({ agentId: descriptor.agentId })
       if (result.status === "saved") {
         setUnconfirmedDescriptor(null)
         const message = result.warning ?? "Reload confirmed."
