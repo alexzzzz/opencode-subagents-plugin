@@ -1,3 +1,4 @@
+import { formatModelRef, modelRefEquals } from "./identity.ts"
 import type { EffectiveAgent, OwnedAgentEntry, PermissionRule } from "./types.ts"
 
 export type ReloadAgentInfo = {
@@ -214,10 +215,10 @@ function savedEntryMatches(before: PreWriteState, saved: OwnedAgentEntry, curren
 }
 
 function modelMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
-  if (saved.model !== null) return current.model === saved.model
+  if (saved.model !== null) return modelRefEquals(current.model, saved.model)
   const previousOwned = before.owned?.model ?? null
-  if (previousOwned !== null) return current.model !== previousOwned
-  return current.model === (before.effective?.model ?? null)
+  if (previousOwned !== null) return !modelRefEquals(current.model, previousOwned)
+  return modelRefEquals(current.model, before.effective?.model ?? null)
 }
 
 function systemMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
@@ -257,7 +258,7 @@ function effectiveAgentsEqual(left: EffectiveAgent | null, right: EffectiveAgent
   return (
     left.id === right.id &&
     left.description === right.description &&
-    left.model === right.model &&
+    modelRefEquals(left.model, right.model) &&
     left.system === right.system &&
     left.mode === right.mode &&
     left.hidden === right.hidden &&
@@ -289,7 +290,7 @@ async function readEffective(context: ReloadContext, id: string): Promise<Effect
     return {
       id: agent.id,
       description: agent.description ?? null,
-      model: agent.model ? `${agent.model.providerID}/${agent.model.id}${agent.model.variant ? `#${agent.model.variant}` : ""}` : null,
+      model: agent.model ? formatModelRef({ providerID: agent.model.providerID, modelID: agent.model.id, variant: agent.model.variant }) : null,
       system: agent.system ?? null,
       mode: agent.mode,
       hidden: agent.hidden,

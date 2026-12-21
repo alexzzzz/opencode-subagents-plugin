@@ -61,9 +61,7 @@ export function validateProfile(profile: AgentProfile, options: ValidateProfileO
     issues.push({ field: "id", message: "Agent ID is required." })
   } else if (id !== id.trim()) {
     issues.push({ field: "id", message: "Agent ID must not start or end with whitespace." })
-  } else if (originalId !== null && id === originalId) {
-    // An existing non-conforming ID stays editable while it is unchanged.
-  } else if (!isValidNewAgentID(id)) {
+  } else if (!isExistingAgentIDEditable(id, originalId)) {
     issues.push({
       field: "id",
       message: "Use lower-case kebab-case: a letter first, then letters, digits, or hyphens, at most 64 characters.",
