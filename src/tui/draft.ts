@@ -52,7 +52,7 @@ export function emptyDraft(): Draft {
 
 export function draftFromAgent(agent: AgentState): Draft {
   return {
-    id: agent.id,
+    id: ownedAgentID(agent) ?? agent.id,
     description: agent.description,
     model: agent.model,
     system: agent.system,

@@ -72,6 +72,42 @@ describe("source discovery", () => {
   })
 })
 
+describe("BOM-prefixed sources", () => {
+  test("discovers and lists agents from a BOM-prefixed JSONC document with raw-text hash", async () => {
+    const raw =
+      "\uFEFF" +
+      `{
+  // keep this note
+  "agents": {
+    "reviewer": { "description": "Reviews", "mode": "subagent" },
+  },
+}
+`
+    const dir = await fixture({ "opencode.jsonc": raw })
+    const sources = await discoverSources(dir)
+    const document = sources.documents[0]!
+    expect(document.parseError).toBeNull()
+    expect(document.agents.get("reviewer")?.key).toBe("reviewer")
+    expect(document.hash).toBe(sha256Text(raw))
+    const snap = await snapshot(dir, {
+      effective: [{ id: "reviewer", description: "Reviews", mode: "subagent", hidden: false, permissions: [] }],
+    })
+    expect(snap.config.readOnlyReason).toBeNull()
+    const agent = snap.agents.find((candidate) => candidate.id === "reviewer")!
+    expect(agent.editable).toBe(true)
+    expect(agent.target).toEqual({ path: path.join(dir, "opencode.jsonc"), exists: true, hash: sha256Text(raw) })
+  })
+
+  test("discovers a BOM-prefixed opencode.json document", async () => {
+    const raw = "\uFEFF" + JSON.stringify({ agents: { jsonagent: { description: "json", mode: "subagent" } } })
+    const dir = await fixture({ "opencode.json": raw })
+    const sources = await discoverSources(dir)
+    expect(sources.documents[0]!.parseError).toBeNull()
+    expect(sources.documents[0]!.agents.get("jsonagent")?.key).toBe("jsonagent")
+    expect(sources.documents[0]!.hash).toBe(sha256Text(raw))
+  })
+})
+
 describe("source ownership decisions", () => {
   test("edits a single owning JSONC source in place", async () => {
     const text = `{\n  "agents": { "reviewer": { "description": "Reviews", "mode": "subagent" } }\n}\n`

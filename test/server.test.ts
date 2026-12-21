@@ -216,7 +216,7 @@ describe("server save orchestration", () => {
     expect(config.agents.reviewer?.steps).toBe(6)
   })
 
-  test("edits a differently-cased stored key in place without rewriting the key or references", async () => {
+  test("edits a non-conforming stored key in place when the draft ID matches it exactly", async () => {
     const text = `{
   "permissions": [
     { "action": "subagent", "resource": "MyAgent", "effect": "allow" },
@@ -236,8 +236,8 @@ describe("server save orchestration", () => {
     expect(listed?.sources[0]?.id).toBe("MyAgent")
 
     const result = await f.handlers.save({
-      id: "myagent",
-      originalId: listed?.id ?? "myagent",
+      id: "MyAgent",
+      originalId: listed?.sources[0]?.id ?? "MyAgent",
       description: "Updated description",
       model: null,
       system: "",
@@ -441,6 +441,109 @@ describe("server validation and conflicts", () => {
     expect(result.stage).toBe("validation")
     expect(result.message).toContain("An agent with this ID already exists.")
     expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+  })
+
+  test("rejects case-only ID changes for conforming and non-conforming stored keys", async () => {
+    const cases = [
+      { stored: "helper", draft: "Helper" },
+      { stored: "MyAgent", draft: "myagent" },
+      { stored: "MyAgent", draft: "MYAGENT" },
+    ]
+    for (const { stored, draft } of cases) {
+      const text = JSON.stringify({ agents: { [stored]: { description: "Old description", mode: "subagent" } } })
+      const f = await fixture({ files: { "opencode.jsonc": text } })
+      const snapshot = await f.handlers.snapshot({})
+      const listed = snapshot.agents.find((agent) => agent.id === stored.toLowerCase())
+      const result = await f.handlers.save({
+        id: draft,
+        originalId: listed?.sources[0]?.id ?? stored,
+        description: "Updated description",
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.jsoncPath,
+        baseHash: sha256Text(text),
+      })
+
+      expect(result.status).toBe("failed")
+      if (result.status !== "failed") continue
+      expect(result.stage).toBe("validation")
+      expect(result.message).toContain("Agent IDs are case-insensitive")
+      expect(result.message).toContain(`Keep the stored casing "${stored}"`)
+      expect(result.message).toContain("choose a different Agent ID")
+      expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+      expect(readdirSync(f.configDir)).toEqual(["opencode.jsonc"])
+    }
+  })
+
+  test("rejects a case-only draft even when the caller supplies a differently-cased original ID", async () => {
+    const cases = [
+      { stored: "helper", callerOriginalId: "Helper", draft: "Helper" },
+      { stored: "MyAgent", callerOriginalId: "myagent", draft: "myagent" },
+    ]
+    for (const { stored, callerOriginalId, draft } of cases) {
+      const text = JSON.stringify({ agents: { [stored]: { description: "Old description", mode: "subagent" } } })
+      const f = await fixture({ files: { "opencode.jsonc": text } })
+      const result = await f.handlers.save({
+        id: draft,
+        originalId: callerOriginalId,
+        description: "Updated description",
+        model: null,
+        system: "",
+        permissions: [],
+        targetPath: f.jsoncPath,
+        baseHash: sha256Text(text),
+      })
+
+      expect(result.status).toBe("failed")
+      if (result.status !== "failed") continue
+      expect(result.stage).toBe("validation")
+      expect(result.message).toContain("Agent IDs are case-insensitive")
+      expect(result.message).toContain(`Keep the stored casing "${stored}"`)
+      expect(readFileSync(f.jsoncPath, "utf8")).toBe(text)
+      expect(readdirSync(f.configDir)).toEqual(["opencode.jsonc"])
+    }
+  })
+
+  test("rejects case-only creates against conforming and non-conforming stored IDs", async () => {
+    const conformingText = JSON.stringify({ agents: { helper: { description: "Helps", mode: "subagent" } } })
+    const conforming = await fixture({ files: { "opencode.jsonc": conformingText } })
+    const createConforming = await conforming.handlers.save({
+      id: "Helper",
+      originalId: null,
+      description: "New profile",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: conforming.jsoncPath,
+      baseHash: sha256Text(conformingText),
+    })
+    expect(createConforming.status).toBe("failed")
+    if (createConforming.status === "failed") {
+      expect(createConforming.stage).toBe("validation")
+      expect(createConforming.message).toContain("lower-case kebab-case")
+      expect(createConforming.message).toContain("An agent with this ID already exists.")
+    }
+    expect(readFileSync(conforming.jsoncPath, "utf8")).toBe(conformingText)
+
+    const nonConformingText = JSON.stringify({ agents: { MyAgent: { description: "Legacy", mode: "subagent" } } })
+    const nonConforming = await fixture({ files: { "opencode.jsonc": nonConformingText } })
+    const createNonConforming = await nonConforming.handlers.save({
+      id: "myagent",
+      originalId: null,
+      description: "New profile",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: nonConforming.jsoncPath,
+      baseHash: sha256Text(nonConformingText),
+    })
+    expect(createNonConforming.status).toBe("failed")
+    if (createNonConforming.status === "failed") {
+      expect(createNonConforming.stage).toBe("validation")
+      expect(createNonConforming.message).toBe("An agent with this ID already exists.")
+    }
+    expect(readFileSync(nonConforming.jsoncPath, "utf8")).toBe(nonConformingText)
   })
 
   test("rejects creating a profile with the Agent ID of an effective-only project or system agent", async () => {
@@ -1605,6 +1708,123 @@ describe("configuration writability", () => {
 })
 
 describe("server remove orchestration", () => {
+  test("lists, edits, and renames a BOM-prefixed configuration with raw-text hashes and backups", async () => {
+    const bom = "\uFEFF"
+    const text =
+      bom +
+      `{
+  // keep global note
+  "agents": {
+    "reviewer": {
+      "description": "Reviews changes",
+      "mode": "subagent",
+      "system": "Be strict",
+    },
+  },
+}
+`
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        { id: "reviewer", description: "Reviews changes", mode: "subagent", system: "Be strict", hidden: false },
+        { id: "general", description: "General", mode: "subagent", hidden: false },
+      ],
+      emitReloadEvent: true,
+    })
+
+    const snapshot = await f.handlers.snapshot({})
+    expect(snapshot.config.readOnlyReason).toBeNull()
+    const reviewer = snapshot.agents.find((agent) => agent.id === "reviewer")!
+    expect(reviewer.editable).toBe(true)
+    expect(reviewer.target).toEqual({ path: f.jsoncPath, exists: true, hash: sha256Text(text) })
+
+    const edited = await f.handlers.save({
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Reviews more changes",
+      model: null,
+      system: "Be strict",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+    expect(edited.status).toBe("saved")
+    if (edited.status !== "saved") return
+    const editedText = readFileSync(f.jsoncPath, "utf8")
+    expect(editedText.startsWith(bom)).toBe(true)
+    expect(editedText.startsWith(bom + bom)).toBe(false)
+    expect(editedText).toContain("// keep global note")
+    expect(edited.hash).toBe(sha256Text(editedText))
+    expect(edited.backupPath).not.toBeNull()
+    expect(readFileSync(edited.backupPath!, "utf8")).toBe(text)
+
+    const renamed = await f.handlers.save({
+      id: "critic",
+      originalId: "reviewer",
+      description: "Reviews more changes",
+      model: null,
+      system: "Be strict",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: edited.hash,
+    })
+    expect(renamed.status).toBe("saved")
+    if (renamed.status !== "saved") return
+    const renamedText = readFileSync(f.jsoncPath, "utf8")
+    expect(renamedText.startsWith(bom)).toBe(true)
+    expect(renamedText.startsWith(bom + bom)).toBe(false)
+    expect(renamedText).toContain("// keep global note")
+    expect(renamed.hash).toBe(sha256Text(renamedText))
+    expect(readFileSync(renamed.backupPath!, "utf8")).toBe(editedText)
+    const parsed = readConfigObject(f.jsoncPath) as { agents: Record<string, unknown> }
+    expect(parsed.agents.reviewer).toBeUndefined()
+    expect(parsed.agents.critic).toBeDefined()
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("resets a built-in override and removes a custom profile in a BOM-prefixed configuration", async () => {
+    const bom = "\uFEFF"
+    const text =
+      bom +
+      `{
+  "agents": {
+    "general": { "description": "Custom general", "mode": "subagent" },
+    "reviewer": { "description": "Reviews", "mode": "subagent" },
+  },
+}
+`
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        { id: "general", description: "Custom general", mode: "subagent", hidden: false },
+        { id: "reviewer", description: "Reviews", mode: "subagent", hidden: false },
+      ],
+      emitReloadEvent: true,
+    })
+
+    const reset = await f.handlers.remove({ id: "general", targetPath: f.jsoncPath, baseHash: sha256Text(text) })
+    expect(reset.status).toBe("saved")
+    if (reset.status !== "saved") return
+    const resetText = readFileSync(f.jsoncPath, "utf8")
+    expect(resetText.startsWith(bom)).toBe(true)
+    expect(resetText.startsWith(bom + bom)).toBe(false)
+    expect(reset.hash).toBe(sha256Text(resetText))
+    expect(readFileSync(reset.backupPath!, "utf8")).toBe(text)
+    const afterReset = readConfigObject(f.jsoncPath) as { agents: Record<string, unknown> }
+    expect(afterReset.agents.general).toBeUndefined()
+    expect(afterReset.agents.reviewer).toBeDefined()
+
+    const removed = await f.handlers.remove({ id: "reviewer", targetPath: f.jsoncPath, baseHash: reset.hash })
+    expect(removed.status).toBe("saved")
+    if (removed.status !== "saved") return
+    const removedText = readFileSync(f.jsoncPath, "utf8")
+    expect(removedText.startsWith(bom)).toBe(true)
+    expect(removedText.startsWith(bom + bom)).toBe(false)
+    expect(removed.hash).toBe(sha256Text(removedText))
+    expect(readFileSync(removed.backupPath!, "utf8")).toBe(resetText)
+    expect(readConfigObject(f.jsoncPath)).toEqual({ agents: {} })
+  })
+
   test("removes a custom agent and confirms its disappearance", async () => {
     const text = JSON.stringify({ agents: { reviewer: { description: "Reviews", mode: "subagent" } } })
     const f = await fixture({ files: { "opencode.jsonc": text } })
