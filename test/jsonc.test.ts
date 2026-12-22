@@ -492,6 +492,242 @@ describe("targeted JSONC edits", () => {
     expect(result.text).toContain("\r\n")
   })
 
+  test("editing only the description preserves commented permission rules and array layout exactly", () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "permissions": [
+        // first rule note
+        { "action": "edit", "resource": "*", "effect": "ask" }, // beside first
+        // second rule note
+        { "action": "read", "resource": "src/**", "effect": "allow" }, // beside second
+      ], // after permissions
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({
+        description: "New description",
+        system: "",
+        model: null,
+        permissions: [
+          { action: "edit", resource: "*", effect: "ask" },
+          { action: "read", resource: "src/**", effect: "allow" },
+        ],
+      }),
+      originalId: "reviewer",
+    })
+    expect(result.text).toBe(text.replace('"Old description"', '"New description"'))
+    expect(result.changedPaths).toEqual([["agents", "reviewer", "description"]])
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer.permissions).toEqual([
+      { action: "edit", resource: "*", effect: "ask" },
+      { action: "read", resource: "src/**", effect: "allow" },
+    ])
+  })
+
+  test("skips the permissions edit when normalized stored rules equal requested rules", () => {
+    const cases = [
+      {
+        name: "empty commented array",
+        permissions: "[ /* keep empty */ ]",
+        requested: [] as AgentProfile["permissions"],
+      },
+      {
+        name: "rule with extra stored fields and comments",
+        permissions: `[
+        // keep rule comment
+        { "action": "edit", "resource": "*", "effect": "ask", "reason": "legacy" },
+      ]`,
+        requested: [{ action: "edit", resource: "*", effect: "ask" as const }],
+      },
+    ]
+    for (const { name, permissions, requested } of cases) {
+      const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "permissions": ${permissions},
+    },
+  },
+}
+`
+      const result = applyAgentEdit({
+        text,
+        profile: profile({ description: "New description", system: "", model: null, permissions: requested }),
+        originalId: "reviewer",
+      })
+      expect(result.text, name).toBe(text.replace('"Old description"', '"New description"'))
+      expect(result.changedPaths, name).toEqual([["agents", "reviewer", "description"]])
+    }
+  })
+
+  test("changes one permission rule field in place and keeps comments beside untouched rules and fields", () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "permissions": [
+        // first rule note
+        {
+          "action": "edit", // action note
+          "resource": "*",
+          "effect": "ask", // effect note
+        }, // beside first
+        // second rule note
+        { "action": "read", "resource": "src/**", "effect": "allow" }, // beside second
+        // tail note
+      ],
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({
+        description: "Old description",
+        system: "",
+        model: null,
+        permissions: [
+          { action: "edit", resource: "*", effect: "ask" },
+          { action: "read", resource: "src/**", effect: "deny" },
+        ],
+      }),
+      originalId: "reviewer",
+    })
+    expect(result.text).toContain("// first rule note")
+    expect(result.text).toContain('"action": "edit", // action note')
+    expect(result.text).toContain('"effect": "ask", // effect note')
+    expect(result.text).toContain("}, // beside first")
+    expect(result.text).toContain("// second rule note")
+    expect(result.text).toContain('{ "action": "read", "resource": "src/**", "effect": "deny" }, // beside second')
+    expect(result.text).toContain("// tail note")
+    expect(result.changedPaths).toEqual([["agents", "reviewer", "permissions", 1, "effect"]])
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer.permissions).toEqual([
+      { action: "edit", resource: "*", effect: "ask" },
+      { action: "read", resource: "src/**", effect: "deny" },
+    ])
+  })
+
+  test("removing a tail permission rule keeps comments and layout of earlier rules", () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "permissions": [
+        // first rule note
+        { "action": "edit", "resource": "*", "effect": "ask" }, // beside first
+        // second rule note
+        { "action": "read", "resource": "src/**", "effect": "allow" }, // beside second
+        // third rule note
+        { "action": "bash", "resource": "*", "effect": "deny" }, // beside third
+      ],
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({
+        description: "Old description",
+        system: "",
+        model: null,
+        permissions: [
+          { action: "edit", resource: "*", effect: "ask" },
+          { action: "read", resource: "src/**", effect: "allow" },
+        ],
+      }),
+      originalId: "reviewer",
+    })
+    expect(result.text).toContain("// first rule note")
+    expect(result.text).toContain('{ "action": "edit", "resource": "*", "effect": "ask" }, // beside first')
+    expect(result.text).toContain("// second rule note")
+    expect(result.text).toContain('{ "action": "read", "resource": "src/**", "effect": "allow" }, // beside second')
+    expect(result.changedPaths).toEqual([["agents", "reviewer", "permissions", 2]])
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer.permissions).toEqual([
+      { action: "edit", resource: "*", effect: "ask" },
+      { action: "read", resource: "src/**", effect: "allow" },
+    ])
+  })
+
+  test("appending a permission rule keeps existing rules, comments, and layout", () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "permissions": [
+        // first rule note
+        { "action": "edit", "resource": "*", "effect": "ask" } // beside first
+        // tail note
+      ],
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({
+        description: "Old description",
+        system: "",
+        model: null,
+        permissions: [
+          { action: "edit", resource: "*", effect: "ask" },
+          { action: "bash", resource: "*", effect: "deny" },
+        ],
+      }),
+      originalId: "reviewer",
+    })
+    expect(result.text).toContain("// first rule note")
+    expect(result.text).toContain('{ "action": "edit", "resource": "*", "effect": "ask" }, // beside first')
+    expect(result.text).toContain("// tail note")
+    expect(result.text).toContain('{ "action": "bash", "resource": "*", "effect": "deny" }')
+    expect(result.changedPaths).toEqual([["agents", "reviewer", "permissions", 1]])
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer.permissions).toEqual([
+      { action: "edit", resource: "*", effect: "ask" },
+      { action: "bash", resource: "*", effect: "deny" },
+    ])
+  })
+
+  test("appending a rule to an empty commented permissions array keeps the comment", () => {
+    const text = `{
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "permissions": [
+        // later
+      ],
+    },
+  },
+}
+`
+    const result = applyAgentEdit({
+      text,
+      profile: profile({
+        description: "Old description",
+        system: "",
+        model: null,
+        permissions: [{ action: "edit", resource: "*", effect: "ask" }],
+      }),
+      originalId: "reviewer",
+    })
+    expect(result.text).toContain("// later")
+    expect(result.changedPaths).toEqual([["agents", "reviewer", "permissions", 0]])
+    const parsed = parseJsoncStrict(result.text) as any
+    expect(parsed.agents.reviewer.permissions).toEqual([{ action: "edit", resource: "*", effect: "ask" }])
+  })
+
   test("rejects parse errors instead of rewriting the document", () => {
     expect(() =>
       applyAgentEdit({

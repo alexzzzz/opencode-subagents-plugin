@@ -5,10 +5,11 @@ import {
   parse,
   parseTree,
   type FormattingOptions,
+  type Node,
   type ParseError,
   type ParseOptions,
 } from "jsonc-parser"
-import type { AgentProfile } from "./types.ts"
+import type { AgentProfile, PermissionEffect, PermissionRule } from "./types.ts"
 import { builtinMode, caseOnlyAgentIDMessage, findSubagentPermissionReferences, isCaseOnlyAgentIDChange } from "./identity.ts"
 
 export type JsonPath = (string | number)[]
@@ -52,6 +53,18 @@ export function parseJsoncStrict(text: string): unknown {
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+export function normalizePermissionRules(value: unknown): PermissionRule[] {
+  if (!Array.isArray(value)) return []
+  const rules: PermissionRule[] = []
+  for (const item of value) {
+    if (!isPlainObject(item)) continue
+    if (typeof item.action !== "string" || typeof item.resource !== "string") continue
+    if (item.effect !== "allow" && item.effect !== "ask" && item.effect !== "deny") continue
+    rules.push({ action: item.action, resource: item.resource, effect: item.effect as PermissionEffect })
+  }
+  return rules
 }
 
 export function findAgentKey(document: unknown, id: string): string | null {
@@ -212,13 +225,136 @@ function applyEntryFields(
     profile.model === null ? undefined : profile.model,
     formatting,
   )
-  return setOrRemoveEntryField(
-    next,
-    existing.key,
-    "permissions",
-    profile.permissions.length === 0 ? undefined : profile.permissions,
-    formatting,
+  if (!permissionRulesEqual(normalizePermissionRules(existing.entry.permissions), profile.permissions)) {
+    next = editPermissions(next, existing.key, profile.permissions, formatting)
+  }
+  return next
+}
+
+const PERMISSION_RULE_FIELDS = ["action", "resource", "effect"] as const
+
+function permissionRulesEqual(left: readonly PermissionRule[], right: readonly PermissionRule[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((rule, index) => {
+      const other = right[index]!
+      return rule.action === other.action && rule.resource === other.resource && rule.effect === other.effect
+    })
   )
+}
+
+function editPermissions(
+  text: string,
+  entryKey: string,
+  requested: readonly PermissionRule[],
+  formatting: FormattingOptions,
+): string {
+  if (requested.length === 0) {
+    return (
+      removeObjectPropertyByRange(text, ["agents", entryKey], "permissions") ??
+      applyModify(text, ["agents", entryKey, "permissions"], undefined, formatting)
+    )
+  }
+  const existing = getAgentEntry(parseJsoncStrict(text), entryKey)
+  const raw = existing?.entry.permissions
+  if (!Array.isArray(raw)) {
+    return applyModify(text, ["agents", entryKey, "permissions"], requested, formatting)
+  }
+  return editPermissionArray(text, entryKey, raw, requested, formatting)
+}
+
+function editPermissionArray(
+  text: string,
+  entryKey: string,
+  raw: readonly unknown[],
+  requested: readonly PermissionRule[],
+  formatting: FormattingOptions,
+): string {
+  let next = text
+  const shared = Math.min(raw.length, requested.length)
+  for (let index = 0; index < shared; index++) {
+    const current = raw[index]
+    const target = requested[index]!
+    if (isPlainObject(current)) {
+      for (const field of PERMISSION_RULE_FIELDS) {
+        if (current[field] !== target[field]) {
+          next = applyModify(next, ["agents", entryKey, "permissions", index, field], target[field], formatting)
+        }
+      }
+    } else {
+      next = applyModify(next, ["agents", entryKey, "permissions", index], target, formatting)
+    }
+  }
+  for (let index = raw.length - 1; index >= requested.length; index--) {
+    next =
+      removeArrayItemByRange(next, ["agents", entryKey, "permissions"], index) ??
+      applyModify(next, ["agents", entryKey, "permissions", index], undefined, formatting)
+  }
+  for (let index = raw.length; index < requested.length; index++) {
+    const rule = requested[index]!
+    next =
+      appendPermissionRule(next, ["agents", entryKey, "permissions"], rule, formatting) ??
+      applyModify(next, ["agents", entryKey, "permissions", index], rule, formatting)
+  }
+  return next
+}
+
+function appendPermissionRule(
+  text: string,
+  arrayPath: JsonPath,
+  rule: PermissionRule,
+  formatting: FormattingOptions,
+): string | null {
+  const root = parseTree(text, undefined, JSONC_PARSE_OPTIONS)
+  if (root === undefined) return null
+  let array = findNodeAtLocation(root, arrayPath)
+  if (array === undefined || array.type !== "array") return null
+
+  let current = text
+  const firstChildren = array.children ?? []
+  const firstLast = firstChildren[firstChildren.length - 1]
+  let trailingCommaStyle = false
+  if (firstLast !== undefined) {
+    const closeOffset = array.offset + array.length - 1
+    const hasComma = scanTriviaRegion(current, firstLast.offset + firstLast.length, closeOffset).commas.length > 0
+    trailingCommaStyle = hasComma
+    if (!hasComma) {
+      current = applyEdits(current, [{ offset: firstLast.offset + firstLast.length, length: 0, content: "," }])
+      const updatedRoot = parseTree(current, undefined, JSONC_PARSE_OPTIONS)
+      const updated = updatedRoot === undefined ? undefined : findNodeAtLocation(updatedRoot, arrayPath)
+      if (updated === undefined || updated.type !== "array") return null
+      array = updated
+    }
+  }
+
+  const closeOffset = array.offset + array.length - 1
+  if (current[closeOffset] !== "]") return null
+  const children = array.children ?? []
+  const last = children[children.length - 1]
+  const ruleText = formatPermissionRule(rule)
+  const suffix = trailingCommaStyle ? "," : ""
+  const newlineBeforeClose = current.lastIndexOf("\n", closeOffset - 1)
+  const closingLineStart = newlineBeforeClose + 1
+  const closingIndent = current.slice(closingLineStart, closeOffset)
+  if (newlineBeforeClose !== -1 && /^[ \t]*$/.test(closingIndent)) {
+    const indentUnit = formatting.insertSpaces ? " ".repeat(formatting.tabSize ?? 2) : "\t"
+    let itemIndent = closingIndent + indentUnit
+    if (last !== undefined) {
+      const lastLineStart = current.lastIndexOf("\n", last.offset - 1) + 1
+      const lastIndent = current.slice(lastLineStart, last.offset)
+      if (/^[ \t]*$/.test(lastIndent)) itemIndent = lastIndent
+    }
+    const eol = formatting.eol ?? "\n"
+    const content = `${itemIndent}${ruleText}${suffix}${eol}`
+    return applyEdits(current, [{ offset: closingLineStart, length: 0, content }])
+  }
+
+  const spacer = last !== undefined && closeOffset > 0 && !/\s/.test(current[closeOffset - 1]!) ? " " : ""
+  return applyEdits(current, [{ offset: closeOffset, length: 0, content: `${spacer}${ruleText}${suffix}` }])
+}
+
+function formatPermissionRule(rule: PermissionRule): string {
+  return `{ "action": ${JSON.stringify(rule.action)}, "resource": ${JSON.stringify(rule.resource)}, "effect": ${JSON.stringify(rule.effect)} }`
 }
 
 function setOrRemoveEntryField(
@@ -255,22 +391,35 @@ function removeObjectPropertyByRange(text: string, parentPath: JsonPath, key: st
   if (root === undefined) return null
   const parent = findNodeAtLocation(root, parentPath)
   if (parent === undefined || parent.type !== "object" || parent.children === undefined) return null
-  const property = parent.children.find((child) => child.type === "property" && child.children?.[0]?.value === key)
-  if (property === undefined) return null
-  if (parent.children.length <= 1) return null
-  const index = parent.children.indexOf(property)
-  const previous = index > 0 ? parent.children[index - 1] : undefined
-  const next = index < parent.children.length - 1 ? parent.children[index + 1] : undefined
-  const propertyEnd = property.offset + property.length
+  const index = parent.children.findIndex((child) => child.type === "property" && child.children?.[0]?.value === key)
+  if (index === -1) return null
+  return removeChildWithComma(text, parent, index)
+}
+
+function removeArrayItemByRange(text: string, parentPath: JsonPath, index: number): string | null {
+  const root = parseTree(text, undefined, JSONC_PARSE_OPTIONS)
+  if (root === undefined) return null
+  const parent = findNodeAtLocation(root, parentPath)
+  if (parent === undefined || parent.type !== "array" || parent.children === undefined) return null
+  if (index < 0 || index >= parent.children.length) return null
+  return removeChildWithComma(text, parent, index)
+}
+
+function removeChildWithComma(text: string, parent: Node, index: number): string | null {
+  const children = parent.children
+  if (children === undefined || children.length <= 1) return null
+  const child = children[index]
+  if (child === undefined) return null
+  const previous = index > 0 ? children[index - 1] : undefined
+  const next = index < children.length - 1 ? children[index + 1] : undefined
+  const childEnd = child.offset + child.length
   const forwardLimit = next !== undefined ? next.offset : parent.offset + parent.length
   const commaOffset =
-    findCommaOffset(text, propertyEnd, forwardLimit) ??
-    (previous !== undefined
-      ? findLastCommaOffset(text, previous.offset + previous.length, property.offset)
-      : null)
+    findCommaOffset(text, childEnd, forwardLimit) ??
+    (previous !== undefined ? findLastCommaOffset(text, previous.offset + previous.length, child.offset) : null)
   if (commaOffset === null) return null
   return applyEdits(text, [
-    { offset: property.offset, length: property.length, content: "" },
+    { offset: child.offset, length: child.length, content: "" },
     { offset: commaOffset, length: 1, content: "" },
   ])
 }
