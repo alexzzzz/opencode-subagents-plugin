@@ -843,3 +843,187 @@ describe("removal and reset reload verification", () => {
     expect(ctx.activeSubscriptions()).toBe(0)
   })
 })
+
+describe("rename reload verification", () => {
+  const oldOwned: OwnedAgentEntry = {
+    description: "Old description",
+    model: "anthropic/claude",
+    system: null,
+    permissions: [oldRule],
+  }
+  const oldEffective = effective({
+    id: "build",
+    description: "Old build override",
+    model: "anthropic/claude",
+    system: "Build prompt",
+    permissions: [baseRule, oldRule],
+  })
+  const renamedSaved: OwnedAgentEntry = {
+    description: "Renamed profile",
+    model: null,
+    system: null,
+    permissions: [],
+  }
+
+  test("accepts a built-in override renamed to a custom Agent ID when the new effective agent has no prompt", async () => {
+    const ctx = context(
+      effective({
+        id: "reviewer",
+        description: "Renamed profile",
+        model: null,
+        system: null,
+        permissions: [],
+      }),
+    )
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: renamedSaved,
+      before: { effective: oldEffective, owned: oldOwned },
+      identityChanged: true,
+      timeoutMs: 100,
+      pollMs: 1,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(true)
+    expect(result.masked).toBe(false)
+    expect(result.effective?.id).toBe("reviewer")
+  })
+
+  test("verifies a custom agent renamed to a built-in ID against the target baseline instead of the old identity", async () => {
+    const baseline = effective({
+      id: "general",
+      description: "General",
+      model: "anthropic/claude",
+      system: "General prompt",
+      permissions: [baseRule],
+    })
+    const ctx = context(effective({ ...baseline, description: "Custom general override" }))
+    const result = await verifyReload({
+      context: ctx,
+      id: "general",
+      saved: { description: "Custom general override", model: null, system: null, permissions: [] },
+      before: { effective: baseline, owned: oldOwned },
+      identityChanged: true,
+      timeoutMs: 100,
+      pollMs: 1,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(true)
+    expect(result.masked).toBe(false)
+  })
+
+  test("confirms a custom-to-built-in rename after an observed event and settle window without comparing old inherited values", async () => {
+    const ctx = context(
+      effective({
+        id: "general",
+        description: "Custom general override",
+        model: "anthropic/claude",
+        system: "General prompt",
+        permissions: [baseRule],
+      }),
+    )
+    const watch = watchReload(ctx)
+    ctx.trigger()
+    const result = await verifyReload({
+      context: ctx,
+      id: "general",
+      saved: { description: "Custom general override", model: null, system: null, permissions: [] },
+      before: {
+        effective: effective({
+          id: "reviewer",
+          description: "Old reviewer",
+          model: "openai/old",
+          system: "Old prompt",
+          permissions: [oldRule],
+        }),
+        owned: oldOwned,
+      },
+      identityChanged: true,
+      watch,
+      timeoutMs: 100,
+      pollMs: 10,
+      settleMs: 30,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(true)
+    expect(result.masked).toBe(false)
+    expect(result.eventObserved).toBe(true)
+  })
+
+  test("reports unconfirmed when a renamed agent's owned description is missing without a reload event", async () => {
+    const ctx = context(
+      effective({
+        id: "reviewer",
+        description: "Stale description",
+        model: null,
+        system: null,
+        permissions: [],
+      }),
+    )
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: renamedSaved,
+      before: { effective: oldEffective, owned: oldOwned },
+      identityChanged: true,
+      timeoutMs: 50,
+      pollMs: 10,
+      ...fakeClock(),
+    })
+    expect(result.verified).toBe(false)
+    expect(result.reason).toContain("did not confirm")
+  })
+
+  test("keeps owned description, model, system, and permission fields verified after rename", async () => {
+    const savedOwned: OwnedAgentEntry = {
+      description: "Owned rename",
+      model: "anthropic/claude",
+      system: "Owned prompt",
+      permissions: [newRule],
+    }
+    const matching = context(
+      effective({
+        id: "renamed",
+        description: "Owned rename",
+        model: "anthropic/claude",
+        system: "Owned prompt",
+        permissions: [newRule],
+      }),
+    )
+    const accepted = await verifyReload({
+      context: matching,
+      id: "renamed",
+      saved: savedOwned,
+      before: { effective: oldEffective, owned: oldOwned },
+      identityChanged: true,
+      timeoutMs: 100,
+      pollMs: 1,
+      ...fakeClock(),
+    })
+    expect(accepted.verified).toBe(true)
+    expect(accepted.masked).toBe(false)
+
+    const missingSystem = context(
+      effective({
+        id: "renamed",
+        description: "Owned rename",
+        model: "anthropic/claude",
+        system: null,
+        permissions: [newRule],
+      }),
+    )
+    const rejected = await verifyReload({
+      context: missingSystem,
+      id: "renamed",
+      saved: savedOwned,
+      before: { effective: oldEffective, owned: oldOwned },
+      identityChanged: true,
+      timeoutMs: 50,
+      pollMs: 10,
+      ...fakeClock(),
+    })
+    expect(rejected.verified).toBe(false)
+    expect(rejected.reason).toContain("did not confirm")
+  })
+})
