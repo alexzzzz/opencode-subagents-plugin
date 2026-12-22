@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
+import { pruneBackups } from "./backups.ts"
 import {
   DUPLICATE_AGENT_ID_MESSAGE,
   existingAgentIDs,
@@ -71,6 +72,7 @@ export type ServerPluginDependencies = {
   loadNative?: () => Promise<LoadedNative>
   reloadTiming?: ReloadWaitOptions
   fileReadOptions?: FileReadOptions
+  keepBackups?: number
 }
 
 export function createServerPlugin(dependencies: ServerPluginDependencies = {}) {
@@ -87,6 +89,7 @@ export function createServerPlugin(dependencies: ServerPluginDependencies = {}) 
         helper: native.helper,
         reloadTiming: dependencies.reloadTiming ?? {},
         fileReadOptions: dependencies.fileReadOptions ?? {},
+        keepBackups: dependencies.keepBackups ?? 3,
         pendingRechecks: new Map<string, RecheckDescriptor>(),
       }
 
@@ -112,6 +115,7 @@ type ManagerState = {
   helper: NativeHelper | null
   reloadTiming: ReloadWaitOptions
   fileReadOptions: FileReadOptions
+  keepBackups: number
   pendingRechecks: Map<string, RecheckDescriptor>
 }
 
@@ -308,6 +312,7 @@ async function runPersistTransaction(
       }
     }
     state.pendingRechecks.delete(transaction.agentId.toLowerCase())
+    await pruneConfirmedBackups(state, persisted.path, persisted.backupPath)
     return {
       status: "saved",
       path: persisted.path,
@@ -321,6 +326,11 @@ async function runPersistTransaction(
   } finally {
     watchHolder.current?.dispose()
   }
+}
+
+async function pruneConfirmedBackups(state: ManagerState, targetPath: string, backupPath: string | null): Promise<void> {
+  if (backupPath === null) return
+  await pruneBackups(targetPath, state.keepBackups, backupPath)
 }
 
 function maskedWarning(kind: RecheckDescriptor["kind"]): string {
@@ -386,6 +396,7 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, input: Rec
       }
     }
     state.pendingRechecks.delete(descriptor.agentId.toLowerCase())
+    await pruneConfirmedBackups(state, descriptor.path, descriptor.backupPath)
     return {
       status: "saved",
       path: descriptor.path,

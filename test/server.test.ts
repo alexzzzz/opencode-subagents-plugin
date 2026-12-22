@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
@@ -3122,5 +3122,136 @@ describe("server recheck after unconfirmed operations", () => {
     expect(result.path).toBe(saved.recheck.path)
     expect(result.message).toContain("recheck transport failed")
     expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+})
+
+describe("server backup retention after reload confirmation", () => {
+  const text =
+    JSON.stringify(
+      { agents: { reviewer: { description: "Reviews", mode: "subagent", system: "Prompt" } } },
+      null,
+      2,
+    ) + "\n"
+
+  const oldBackups = [
+    { name: "opencode.jsonc.subagents-20200101T000000Z-a.bak", time: "2020-01-01T00:00:00Z" },
+    { name: "opencode.jsonc.subagents-20200102T000000Z-b.bak", time: "2020-01-02T00:00:00Z" },
+    { name: "opencode.jsonc.subagents-20200103T000000Z-c.bak", time: "2020-01-03T00:00:00Z" },
+  ]
+
+  function seedBackups(dir: string, entries: readonly { name: string; time: string }[]): void {
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      writeFileSync(full, "old", "utf8")
+      const time = new Date(entry.time)
+      utimesSync(full, time, time)
+    }
+  }
+
+  async function backupNames(target: string): Promise<string[]> {
+    return (await listBackups(target)).map((backup) => path.basename(backup)).sort()
+  }
+
+  function saveInput(f: ServerFixture) {
+    return {
+      id: "reviewer",
+      originalId: "reviewer",
+      description: "Changed",
+      model: null,
+      system: "Prompt",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    }
+  }
+
+  test("keeps every backup while reload is unconfirmed and prunes only after recheck confirms", async () => {
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    seedBackups(f.configDir, oldBackups)
+    const result = await f.handlers.save(saveInput(f))
+
+    expect(result.status).toBe("reload-unconfirmed")
+    if (result.status !== "reload-unconfirmed") return
+    expect(result.backupPath).not.toBeNull()
+    const newBackup = path.basename(result.backupPath!)
+    expect(readFileSync(result.backupPath!, "utf8")).toBe(text)
+    const beforeConfirmation = [...oldBackups.map((entry) => entry.name), newBackup].sort()
+    expect(await backupNames(f.jsoncPath)).toEqual(beforeConfirmation)
+
+    const stale = await f.handlers.recheck({ agentId: "reviewer" })
+    expect(stale.status).toBe("reload-unconfirmed")
+    expect(await backupNames(f.jsoncPath)).toEqual(beforeConfirmation)
+
+    f.host.setAgent({
+      id: "reviewer",
+      description: "Changed",
+      model: null,
+      system: "Prompt",
+      mode: "subagent",
+      hidden: false,
+      permissions: [],
+    })
+    const confirmed = await f.handlers.recheck({ agentId: "reviewer" })
+    expect(confirmed.status).toBe("saved")
+    if (confirmed.status !== "saved") return
+    expect(confirmed.backupPath).toBe(result.backupPath)
+    const afterConfirmation = [oldBackups[1]!.name, oldBackups[2]!.name, newBackup].sort()
+    expect(await backupNames(f.jsoncPath)).toEqual(afterConfirmation)
+  })
+
+  test("prunes to the configured retention limit on a confirmed save", async () => {
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      keepBackups: 2,
+    })
+    seedBackups(f.configDir, oldBackups)
+    const result = await f.handlers.save(saveInput(f))
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.backupPath).not.toBeNull()
+    const expected = [oldBackups[2]!.name, path.basename(result.backupPath!)].sort()
+    expect(await backupNames(f.jsoncPath)).toEqual(expected)
+  })
+
+  test("keeps the current backup protected when older-named backups are newer", async () => {
+    const futureBackups = [
+      { name: "opencode.jsonc.subagents-20990101T000000Z-a.bak", time: "2099-01-01T00:00:00Z" },
+      { name: "opencode.jsonc.subagents-20990102T000000Z-b.bak", time: "2099-01-02T00:00:00Z" },
+      { name: "opencode.jsonc.subagents-20990103T000000Z-c.bak", time: "2099-01-03T00:00:00Z" },
+    ]
+    const f = await fixture({ files: { "opencode.jsonc": text } })
+    seedBackups(f.configDir, futureBackups)
+    const result = await f.handlers.save(saveInput(f))
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.backupPath).not.toBeNull()
+    const expected = [futureBackups[1]!.name, futureBackups[2]!.name, path.basename(result.backupPath!)].sort()
+    expect(await backupNames(f.jsoncPath)).toEqual(expected)
+  })
+
+  test("does not prune backups when a save fails before replacement", async () => {
+    const cases: { name: string; options: { writeError?: number; script?: number[] }; stage: string }[] = [
+      { name: "temporary creation failure", options: { writeError: 5 }, stage: "temporary" },
+      { name: "permanent replacement failure", options: { script: [5] }, stage: "replace" },
+    ]
+    for (const failure of cases) {
+      const f = await fixture({
+        files: { "opencode.jsonc": text },
+        nativeHelper: createFakeNativeHelper(failure.options),
+      })
+      seedBackups(f.configDir, oldBackups)
+      const result = await f.handlers.save(saveInput(f))
+
+      expect(result.status).toBe("failed")
+      if (result.status !== "failed") continue
+      expect(result.stage).toBe(failure.stage)
+      expect(await backupNames(f.jsoncPath)).toEqual(oldBackups.map((entry) => entry.name).sort())
+    }
   })
 })
