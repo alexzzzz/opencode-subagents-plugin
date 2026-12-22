@@ -7,7 +7,7 @@ import { backupPathFor, listBackups } from "../src/backups.ts"
 import { sha256Text } from "../src/hash.ts"
 import { acquireLock, lockPathFor } from "../src/lock.ts"
 import { persistProfile, persistRemove, type PersistOptions } from "../src/persist.ts"
-import { parseJsoncStrict } from "../src/jsonc.ts"
+import { applyAgentEdit, parseJsoncStrict } from "../src/jsonc.ts"
 import type { NativeHelper } from "../src/native.ts"
 import type { AgentProfile } from "../src/types.ts"
 
@@ -218,7 +218,7 @@ describe("save transaction", () => {
   })
 
   test("stops after five attempts and leaves the target unchanged", async () => {
-    const { target } = await fixture()
+    const { dir, target } = await fixture()
     const native = fakeNative({ script: [32, 32, 32, 32, 32] })
     const result = await persistProfile(
       { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
@@ -227,9 +227,13 @@ describe("save transaction", () => {
     expect(result.status).toBe("failed")
     if (result.status !== "failed") return
     expect(result.stage).toBe("replace")
+    expect(result.recoveryRequired).toBe(false)
     expect(native.attempts).toBe(5)
     expect(native.delays).toEqual([50, 100, 200, 400])
     expect(await readFile(target, "utf8")).toBe(base)
+    expect(native.lastTemporary).not.toBeNull()
+    expect(existsSync(native.lastTemporary!)).toBe(false)
+    expect(await readdir(dir)).toEqual(["opencode.jsonc"])
   })
 
   test("retries resource-busy target reads with 50, 100, 200, and 400 ms delays and then commits", async () => {
@@ -319,15 +323,46 @@ describe("save transaction", () => {
 
   test("does not retry access denied or security-product blocks", async () => {
     for (const code of [5, 225, 226]) {
-      const { target } = await fixture()
+      const { dir, target } = await fixture()
       const native = fakeNative({ script: [code] })
       const result = await persistProfile(
         { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
         options(native),
       )
       expect(result.status).toBe("failed")
+      if (result.status !== "failed") continue
+      expect(result.recoveryRequired).toBe(false)
       expect(native.attempts).toBe(1)
       expect(await readFile(target, "utf8")).toBe(base)
+      expect(native.lastTemporary).not.toBeNull()
+      expect(existsSync(native.lastTemporary!)).toBe(false)
+      expect(await readdir(dir)).toEqual(["opencode.jsonc"])
+    }
+  })
+
+  test("routes 1175 and 1176 to recovery and preserves the temporary file with the edited content", async () => {
+    const expected = applyAgentEdit({ text: base, profile: nextProfile, originalId: "reviewer" }).text
+    for (const code of [1175, 1176]) {
+      const { dir, target } = await fixture()
+      const native = fakeNative({ script: [code, code, code, code, code] })
+      const result = await persistProfile(
+        { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
+        options(native),
+      )
+      expect(result.status).toBe("failed")
+      if (result.status !== "failed") return
+      expect(result.stage).toBe("replace")
+      expect(result.win32Error).toBe(code)
+      expect(result.recoveryRequired).toBe(true)
+      expect(result.message).toBe(`ReplaceFileW reported Win32 error ${code}; target, temporary, and backup state must be inspected.`)
+      expect(result.backupPath).toBe(backupPathFor(target, new Date("2026-11-25T12:00:00Z"), "abc123"))
+      expect(native.attempts).toBe(5)
+      expect(native.delays).toEqual([50, 100, 200, 400])
+      expect(await readFile(target, "utf8")).toBe(base)
+      expect(native.lastTemporary).not.toBeNull()
+      expect(path.dirname(native.lastTemporary!)).toBe(dir)
+      expect(existsSync(native.lastTemporary!)).toBe(true)
+      expect(await readFile(native.lastTemporary!, "utf8")).toBe(expected)
     }
   })
 
@@ -341,9 +376,13 @@ describe("save transaction", () => {
     expect(result.status).toBe("failed")
     if (result.status !== "failed") return
     expect(result.stage).toBe("recovery")
+    expect(result.win32Error).toBe(1177)
     expect(result.recoveryRequired).toBe(true)
+    expect(result.message).toContain("1177")
+    expect(await readFile(target, "utf8")).toBe(base)
     expect(native.lastTemporary).not.toBeNull()
     expect(existsSync(native.lastTemporary!)).toBe(true)
+    expect(await readFile(native.lastTemporary!, "utf8")).toContain("New description")
   })
 
   test("fails a DACL mismatch after commit and keeps the backup", async () => {
