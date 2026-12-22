@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { parseModelRef } from "../../src/identity.ts"
-import { isPlainObject, parseJsoncStrict } from "../../src/jsonc.ts"
+import { isPlainObject, normalizePermissionRules, parseJsoncStrict } from "../../src/jsonc.ts"
 import type { FileReadOptions } from "../../src/file-read.ts"
 import type { LoadedNative, NativeHelper } from "../../src/native.ts"
 import type { ReloadWaitOptions } from "../../src/reload.ts"
@@ -16,7 +16,7 @@ import type {
   SnapshotOutput,
 } from "../../src/rpc.ts"
 import { createServerPlugin } from "../../src/server.ts"
-import { discoverSources, normalizePermissionRules } from "../../src/sources.ts"
+import { discoverSources } from "../../src/sources.ts"
 import type { PermissionRule } from "../../src/types.ts"
 
 export type FakeAgent = {

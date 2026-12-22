@@ -672,6 +672,86 @@ describe("save transaction", () => {
     expect(remaining).toContain(path.basename(first.backupPath!))
   })
 
+  test("round-trips commented permissions across description and single-rule saves on disk", async () => {
+    const text = `{
+  // global note
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "permissions": [
+        // first rule note
+        { "action": "edit", "resource": "*", "effect": "ask" }, // beside first
+        // second rule note
+        { "action": "read", "resource": "src/**", "effect": "allow" }, // beside second
+      ],
+    },
+  },
+}
+`
+    const { target } = await fixture(text)
+    const descriptionSave = await persistProfile(
+      {
+        targetPath: target,
+        baseHash: sha256Text(text),
+        profile: {
+          id: "reviewer",
+          description: "New description",
+          model: null,
+          system: "",
+          permissions: [
+            { action: "edit", resource: "*", effect: "ask" },
+            { action: "read", resource: "src/**", effect: "allow" },
+          ],
+        },
+        originalId: "reviewer",
+      },
+      options(fakeNative(), { now: () => new Date("2026-11-25T12:00:00Z"), random: () => "desc" }),
+    )
+    expect(descriptionSave.status).toBe("committed")
+    if (descriptionSave.status !== "committed") return
+    const afterDescription = await readFile(target, "utf8")
+    expect(afterDescription).toBe(text.replace('"Old description"', '"New description"'))
+    expect(afterDescription).toContain("// first rule note")
+    expect(afterDescription).toContain("// beside first")
+    expect(afterDescription).toContain("// second rule note")
+    expect(afterDescription).toContain("// beside second")
+    expect(await readFile(descriptionSave.backupPath!, "utf8")).toBe(text)
+
+    const ruleSave = await persistProfile(
+      {
+        targetPath: target,
+        baseHash: descriptionSave.hash,
+        profile: {
+          id: "reviewer",
+          description: "New description",
+          model: null,
+          system: "",
+          permissions: [
+            { action: "edit", resource: "*", effect: "ask" },
+            { action: "read", resource: "src/**", effect: "deny" },
+          ],
+        },
+        originalId: "reviewer",
+      },
+      options(fakeNative(), { now: () => new Date("2026-11-25T12:01:00Z"), random: () => "rule" }),
+    )
+    expect(ruleSave.status).toBe("committed")
+    if (ruleSave.status !== "committed") return
+    const finalText = await readFile(target, "utf8")
+    expect(finalText).toContain("// global note")
+    expect(finalText).toContain("// first rule note")
+    expect(finalText).toContain('{ "action": "edit", "resource": "*", "effect": "ask" }, // beside first')
+    expect(finalText).toContain("// second rule note")
+    expect(finalText).toContain('{ "action": "read", "resource": "src/**", "effect": "deny" }, // beside second')
+    const parsed = parseJsoncStrict(finalText) as any
+    expect(parsed.agents.reviewer.permissions).toEqual([
+      { action: "edit", resource: "*", effect: "ask" },
+      { action: "read", resource: "src/**", effect: "deny" },
+    ])
+    expect(await readFile(ruleSave.backupPath!, "utf8")).toBe(afterDescription)
+  })
+
   test("uses a same-directory backup name with a non-config suffix", () => {
     const backup = backupPathFor("C:/config/opencode.jsonc", new Date("2026-11-25T12:00:00Z"), "abcd")
     expect(backup).toBe("C:/config/opencode.jsonc.subagents-20261125T120000Z-abcd.bak")
