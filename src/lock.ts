@@ -163,9 +163,8 @@ async function isStale(
       return false
     }
   }
-  if (now - holder.createdAt > staleMs) return true
-  if (holder.host === host && !isProcessAlive(holder.pid)) return true
-  return false
+  if (holder.host === host) return !isProcessAlive(holder.pid)
+  return now - holder.createdAt > staleMs
 }
 
 function defaultIsProcessAlive(pid: number): boolean {

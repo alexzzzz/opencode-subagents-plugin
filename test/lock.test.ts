@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { acquireLock, LockTimeoutError, readLock, type LockHandle } from "../src/lock.ts"
@@ -47,12 +47,107 @@ describe("configuration lock", () => {
     await lock.release()
   })
 
+  test("does not reclaim an old lock held by a live process on the same host", async () => {
+    const lockPath = await fixture()
+    let clock = 1_000_000
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: 111, host: "test", token: "live-holder", createdAt: clock - 10 * 60_000 }),
+      "utf8",
+    )
+    await expect(
+      acquireLock(lockPath, {
+        pid: 222,
+        host: "test",
+        token: "contender",
+        staleMs: 1_000,
+        timeoutMs: 100,
+        pollMs: 10,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms
+        },
+        isProcessAlive: (pid) => pid === 111,
+      }),
+    ).rejects.toBeInstanceOf(LockTimeoutError)
+    const record = await readLock(lockPath)
+    expect(record?.token).toBe("live-holder")
+    expect(record?.pid).toBe(111)
+    const dir = path.dirname(lockPath)
+    expect((await readdir(dir)).filter((name) => name.endsWith(".quarantine"))).toEqual([])
+  })
+
   test("recovers a lock older than the stale window even when the process is unknown", async () => {
     const lockPath = await fixture()
     const old = Date.now() - 10 * 60_000
     await writeFile(lockPath, JSON.stringify({ pid: 1, host: "remote", token: "stale", createdAt: old }), "utf8")
     const lock = await acquireLock(lockPath, { staleMs: 1_000, timeoutMs: 50, sleep: async () => {} })
+    expect((await readLock(lockPath))?.token).not.toBe("stale")
     await lock.release()
+  })
+
+  test("keeps waiting on a fresh lock from another host", async () => {
+    const lockPath = await fixture()
+    let clock = 1_000_000
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: 1, host: "remote", token: "remote-holder", createdAt: clock }),
+      "utf8",
+    )
+    await expect(
+      acquireLock(lockPath, {
+        pid: 222,
+        host: "test",
+        token: "contender",
+        staleMs: 1_000,
+        timeoutMs: 100,
+        pollMs: 10,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms
+        },
+        isProcessAlive: () => true,
+      }),
+    ).rejects.toBeInstanceOf(LockTimeoutError)
+    expect((await readLock(lockPath))?.token).toBe("remote-holder")
+  })
+
+  test("recovers an old unreadable lock using its file age", async () => {
+    const lockPath = await fixture()
+    await writeFile(lockPath, "{not json", "utf8")
+    const old = new Date(Date.now() - 10 * 60_000)
+    await utimes(lockPath, old, old)
+    const lock = await acquireLock(lockPath, {
+      pid: 222,
+      host: "test",
+      token: "contender",
+      staleMs: 1_000,
+      timeoutMs: 50,
+      sleep: async () => {},
+    })
+    expect((await readLock(lockPath))?.token).toBe("contender")
+    await lock.release()
+  })
+
+  test("keeps waiting on a fresh unreadable lock", async () => {
+    const lockPath = await fixture()
+    await writeFile(lockPath, "{not json", "utf8")
+    let clock = Date.now()
+    await expect(
+      acquireLock(lockPath, {
+        pid: 222,
+        host: "test",
+        token: "contender",
+        staleMs: 1_000,
+        timeoutMs: 100,
+        pollMs: 10,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms
+        },
+      }),
+    ).rejects.toBeInstanceOf(LockTimeoutError)
+    expect((await readFile(lockPath, "utf8"))).toBe("{not json")
   })
 
   test("times out while a live lock is held", async () => {
