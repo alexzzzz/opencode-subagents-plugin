@@ -3,7 +3,8 @@
 The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`. Pushing `main`
 publishes it through the tracked `.githooks/pre-push` hook (enabled by `prepare`, or run
 `git config core.hooksPath .githooks` once): it refuses uncommitted tracked changes and
-skips branches, tags, and up-to-date pushes. If the local version is unpublished, it publishes
+untracked files under packaged paths, and skips branches, tags, and up-to-date pushes. If the
+local version is unpublished, it publishes
 and the push continues; if the version is already published, `scripts/publish-registry.mjs`
 bumps the patch version, the hook commits `chore: release <version>`, and the push stops, so
 run `git push` again. The script runs `npm run check`, packs the tarball and uploads it over
