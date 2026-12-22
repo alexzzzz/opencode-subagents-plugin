@@ -43,6 +43,7 @@ const recheckDescriptorFields = {
   path: z.string().min(1),
   hash: z.string().min(1),
   backupPath: z.string().nullable(),
+  identityChanged: z.boolean().optional(),
 }
 
 export const RecheckDescriptorSchema = z.discriminatedUnion("kind", [

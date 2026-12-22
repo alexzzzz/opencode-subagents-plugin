@@ -78,6 +78,14 @@ export type VerifyReloadInput = ReloadWaitOptions & {
   saved: OwnedAgentEntry
   before: PreWriteState
   watch?: ReloadWatch
+  /** True when persistence moved an existing entry from another Agent ID to id. */
+  identityChanged?: boolean
+  /** Alias for identityChanged. */
+  renamed?: boolean
+  /** Pre-write effective agent of the target ID on rename; null when the target was absent. */
+  targetBefore?: EffectiveAgent | null
+  /** Alias for targetBefore. */
+  targetBaseline?: EffectiveAgent | null
 }
 
 export type VerifyReloadResult = {
@@ -208,6 +216,16 @@ async function waitForReload(input: WaitForReloadInput): Promise<VerifyReloadRes
 
 export async function verifyReload(input: VerifyReloadInput): Promise<VerifyReloadResult> {
   const { context, id, saved, before, watch, timeoutMs, pollMs, settleMs, sleep, now } = input
+  const explicitBaseline = input.targetBefore !== undefined ? input.targetBefore : input.targetBaseline
+  const explicitBaselineGiven = explicitBaseline !== undefined
+  const beforeMatchesTargetID =
+    before.effective === null || before.effective.id.toLowerCase() === id.toLowerCase()
+  const identityChanged =
+    input.identityChanged === true ||
+    input.renamed === true ||
+    (before.effective !== null && !beforeMatchesTargetID)
+  const baselineKnown = explicitBaselineGiven || beforeMatchesTargetID
+  const targetBaseline = explicitBaselineGiven ? explicitBaseline : beforeMatchesTargetID ? before.effective : null
   return waitForReload({
     context,
     id,
@@ -217,7 +235,11 @@ export async function verifyReload(input: VerifyReloadInput): Promise<VerifyRelo
     settleMs,
     sleep,
     now,
-    matches: (latest, observation) => latest !== null && savedEntryMatches(before, saved, latest, observation),
+    matches: (latest, observation) =>
+      latest !== null &&
+      (identityChanged
+        ? renamedEntryMatches(before, saved, latest, observation, targetBaseline, baselineKnown)
+        : savedEntryMatches(before, saved, latest, observation)),
     maskedReason: "The host reloaded the configuration, but the effective agent differs from the saved global entry.",
   })
 }
@@ -254,6 +276,47 @@ function savedEntryMatches(
   if (!modelMatches(before, saved, current, observation)) return false
   if (!systemMatches(before, saved, current)) return false
   return permissionsMatch(before, saved, current)
+}
+
+function renamedEntryMatches(
+  before: PreWriteState,
+  saved: OwnedAgentEntry,
+  current: EffectiveAgent,
+  observation: ReloadObservation,
+  targetBaseline: EffectiveAgent | null,
+  baselineKnown: boolean,
+): boolean {
+  if (current.description !== saved.description) return false
+  const settled = observation.eventObserved && observation.settled
+  if (saved.model !== null) {
+    if (!modelRefEquals(current.model, saved.model)) return false
+  } else if (baselineKnown) {
+    if (!modelRefEquals(current.model, targetBaseline?.model ?? null)) return false
+  } else if (!settled && current.model !== null) {
+    return false
+  }
+  if (saved.system !== null) {
+    if (saved.system === "") {
+      if (current.system !== null && current.system !== "") return false
+    } else if (current.system !== saved.system) {
+      return false
+    }
+  } else if (baselineKnown) {
+    if (current.system !== (targetBaseline?.system ?? null)) return false
+  } else if (!settled && current.system !== null) {
+    return false
+  }
+  const savedRules = saved.permissions
+  const previousOwned = before.owned?.permissions ?? []
+  const lowerRules = targetBaseline?.permissions ?? []
+  if (savedRules.length > 0) {
+    if (!containsInOrder(current.permissions, savedRules)) return false
+    if (baselineKnown) return removedRulesAbsent(previousOwned, savedRules, current.permissions, lowerRules)
+    return settled || removedRulesAbsent(previousOwned, savedRules, current.permissions, [])
+  }
+  if (baselineKnown) return permissionsEqual(current.permissions, lowerRules)
+  if (settled) return true
+  return current.permissions.length === 0
 }
 
 function modelMatches(
