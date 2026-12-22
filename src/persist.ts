@@ -1,6 +1,6 @@
 import { unlink } from "node:fs/promises"
 import { backupPathFor, cleanupStaleTemps, pruneBackups, temporaryPathFor } from "./backups.ts"
-import { readFileWithRetry, type FileReadOptions } from "./file-read.ts"
+import { readFileIdentity, readFileWithRetry, type FileReadOptions } from "./file-read.ts"
 import { sha256Bytes } from "./hash.ts"
 import { applyAgentEdit, applyAgentRemove } from "./jsonc.ts"
 import { acquireLock, lockPathFor, LockTimeoutError } from "./lock.ts"
@@ -286,17 +286,37 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
         false,
       )
     }
+    const createdIdentity = created.identity ?? null
     const afterResult = await readCurrent(input.targetPath, readOptions)
     if (!afterResult.ok) {
-      await removeIfExists(input.targetPath)
-      return failed(input.targetPath, "verify", afterResult.message, null, null, true)
+      const ownership = await createdFileOwnership(input.targetPath, createdIdentity)
+      if (ownership === "owned") await removeIfExists(input.targetPath)
+      const message =
+        ownership === "replaced"
+          ? `${afterResult.message} The external file was kept; recovery is required.`
+          : afterResult.message
+      return failed(input.targetPath, "verify", message, null, null, true)
     }
     const after = afterResult.file
-    if (!after.exists || after.hash !== newHash) {
-      // Creation succeeded above on a path that did not exist, so this file is
-      // this attempt's failed output; remove it and leave unrelated files alone.
-      await removeIfExists(input.targetPath)
-      return failed(input.targetPath, "verify", "The new configuration hash does not match the written content.", null, null, true)
+    if (!after.exists) {
+      return failed(input.targetPath, "verify", "The new configuration disappeared during verification.", null, null, true)
+    }
+    if (after.hash !== newHash) {
+      const ownership = await createdFileOwnership(input.targetPath, createdIdentity)
+      if (ownership === "owned") {
+        // The path still denotes the file this attempt created, so remove only
+        // that failed output and leave unrelated files alone.
+        await removeIfExists(input.targetPath)
+        return failed(input.targetPath, "verify", "The new configuration hash does not match the written content.", null, null, true)
+      }
+      return failed(
+        input.targetPath,
+        "verify",
+        "The new configuration changed on disk during verification. The external file was kept; recovery is required.",
+        null,
+        null,
+        true,
+      )
     }
     return {
       status: "committed",
@@ -506,6 +526,16 @@ async function verifyCommitted(input: {
   if (!acl.ok) return `DACL comparison failed with Win32 error ${acl.win32Error}.`
   if (!acl.matches) return "The target DACL differs from the original backup DACL."
   return null
+}
+
+async function createdFileOwnership(
+  pathname: string,
+  createdIdentity: string | null,
+): Promise<"owned" | "replaced" | "gone"> {
+  const currentIdentity = await readFileIdentity(pathname)
+  if (currentIdentity === null) return "gone"
+  if (createdIdentity !== null && currentIdentity === createdIdentity) return "owned"
+  return "replaced"
 }
 
 async function removeIfExists(pathname: string): Promise<void> {

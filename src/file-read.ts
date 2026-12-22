@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import { errorMessage } from "./native.ts"
 
 export const READ_RETRY_DELAYS = [50, 100, 200, 400] as const
@@ -53,6 +53,15 @@ export async function readFileWithRetry(pathname: string, options: FileReadOptio
         message: readErrorMessage(pathname, error, attempts, retryable),
       }
     }
+  }
+}
+
+export async function readFileIdentity(pathname: string): Promise<string | null> {
+  try {
+    const info = await stat(pathname, { bigint: true })
+    return `${info.dev}:${info.ino}`
+  } catch {
+    return null
   }
 }
 

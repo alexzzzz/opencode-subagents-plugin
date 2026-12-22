@@ -3,7 +3,7 @@
 `replace_file.cc` is a small N-API addon that exposes exactly three operations:
 
 ```text
-writeTemporary(path, bytes) -> { ok, win32Error }
+writeTemporary(path, bytes) -> { ok, win32Error, identity }
 replaceFile(target, temporary, backup) -> { ok, win32Error }
 sameDacl(first, second) -> { ok, matches, win32Error }
 ```
@@ -12,7 +12,9 @@ sameDacl(first, second) -> { ok, matches, win32Error }
 `REPLACEFILE_IGNORE_ACL_ERRORS` or `REPLACEFILE_IGNORE_MERGE_ERRORS`.
 `writeTemporary` creates the file with `CREATE_NEW`, applies a protected DACL
 for System, Administrators, and the file owner, writes every byte, calls
-`FlushFileBuffers`, and closes the handle. If creation fails, for example
+`FlushFileBuffers`, and closes the handle. On success it reports the created
+file's identity (`volumeSerial:fileIndex`) captured from the open handle before
+closing. If creation fails, for example
 because the path already exists, the existing path is left untouched. If a
 write, flush, or close fails after creation, only the file created by that call
 is deleted.

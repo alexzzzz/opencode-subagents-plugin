@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -93,7 +93,11 @@ describe("native ReplaceFileW helper", () => {
     const temporary = path.join(dir, "new.tmp")
     const backup = path.join(dir, "old.bak")
 
-    expect(loaded.helper.writeTemporary(temporary, Buffer.from("new"))).toEqual({ ok: true, win32Error: 0 })
+    expect(loaded.helper.writeTemporary(temporary, Buffer.from("new"))).toEqual({
+      ok: true,
+      win32Error: 0,
+      identity: `${statSync(temporary, { bigint: true }).dev}:${statSync(temporary, { bigint: true }).ino}`,
+    })
     expect(loaded.helper.replaceFile(target, temporary, backup)).toEqual({ ok: true, win32Error: 0 })
     expect(await readFile(target, "utf8")).toBe("new")
     expect(await readFile(backup, "utf8")).toBe("old")
@@ -152,7 +156,9 @@ describe("native ReplaceFileW helper", () => {
     const { dir } = await fixture()
     const target = path.join(dir, "created.jsonc")
     const result = loaded.helper.writeTemporary(target, Buffer.from('{"agents":{}}'))
-    expect(result).toEqual({ ok: true, win32Error: 0 })
+    expect(result.ok).toBe(true)
+    expect(result.win32Error).toBe(0)
+    expect(result.identity).toMatch(/^\d+:\d+$/)
     expect(await readFile(target, "utf8")).toBe('{"agents":{}}')
     const escaped = target.replaceAll("'", "''")
     const acl = spawnSync(

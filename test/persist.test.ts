@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { copyFileSync, existsSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { mkdtemp as mkdtempAsync, readdir, readFile, rm as rmAsync, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -68,7 +68,7 @@ function fakeNative(options: FakeOptions = {}): FakeNative {
         if (code === "EACCES" || code === "EPERM") return { ok: false, win32Error: 5 }
         throw error
       }
-      return { ok: true, win32Error: 0 }
+      return { ok: true, win32Error: 0, identity: identityFor(pathname) }
     },
     replaceFile(target, temporary, backup) {
       fake.attempts++
@@ -88,6 +88,11 @@ function fakeNative(options: FakeOptions = {}): FakeNative {
     },
   }
   return fake
+}
+
+function identityFor(pathname: string): string {
+  const info = statSync(pathname, { bigint: true })
+  return `${info.dev}:${info.ino}`
 }
 
 const dirs: string[] = []
@@ -534,6 +539,82 @@ describe("save transaction", () => {
     expect(existsSync(target)).toBe(false)
     expect(await readFile(unrelated, "utf8")).toBe("keep me")
     expect(await readdir(dir)).toEqual(["keep.txt"])
+  })
+
+  test("keeps an external replacement made before verification and reports recovery required", async () => {
+    const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-external-verify-"))
+    dirs.push(dir)
+    const target = path.join(dir, "opencode.jsonc")
+    const unrelated = path.join(dir, "keep.txt")
+    await writeFile(unrelated, "keep me", "utf8")
+    const external = '{"external":true}\n'
+    const native = fakeNative()
+    let targetReads = 0
+    const result = await persistProfile(
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null },
+      options(native, {
+        readFile: async (pathname) => {
+          if (pathname === target) {
+            targetReads++
+            if (targetReads === 3) {
+              rmSync(target, { force: true })
+              writeFileSync(target, external, "utf8")
+            }
+          }
+          return readFile(pathname)
+        },
+      }),
+    )
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("verify")
+    expect(result.recoveryRequired).toBe(true)
+    expect(result.backupPath).toBeNull()
+    expect(result.message).toBe(
+      "The new configuration changed on disk during verification. The external file was kept; recovery is required.",
+    )
+    expect(await readFile(target, "utf8")).toBe(external)
+    expect(await readFile(unrelated, "utf8")).toBe("keep me")
+    expect((await readdir(dir)).sort()).toEqual(["keep.txt", "opencode.jsonc"])
+  })
+
+  test("keeps an external replacement when the verification read fails", async () => {
+    const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-external-read-"))
+    dirs.push(dir)
+    const target = path.join(dir, "opencode.jsonc")
+    const unrelated = path.join(dir, "keep.txt")
+    await writeFile(unrelated, "keep me", "utf8")
+    const external = '{"external":true}\n'
+    const native = fakeNative()
+    let targetReads = 0
+    const result = await persistProfile(
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null },
+      options(native, {
+        readFile: async (pathname) => {
+          if (pathname === target) {
+            targetReads++
+            if (targetReads === 3) {
+              rmSync(target, { force: true })
+              writeFileSync(target, external, "utf8")
+              const error = new Error("EIO: i/o error") as NodeJS.ErrnoException
+              error.code = "EIO"
+              throw error
+            }
+          }
+          return readFile(pathname)
+        },
+      }),
+    )
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("verify")
+    expect(result.recoveryRequired).toBe(true)
+    expect(result.backupPath).toBeNull()
+    expect(result.message).toContain("EIO")
+    expect(result.message).toContain("The external file was kept; recovery is required.")
+    expect(await readFile(target, "utf8")).toBe(external)
+    expect(await readFile(unrelated, "utf8")).toBe("keep me")
+    expect((await readdir(dir)).sort()).toEqual(["keep.txt", "opencode.jsonc"])
   })
 
   test("removes the created file when its hash differs from the written content", async () => {
