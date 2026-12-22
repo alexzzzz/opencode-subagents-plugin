@@ -2,7 +2,7 @@
 
 An OpenCode V2 TUI plugin for managing global subagent profiles. The plugin creates, edits, resets, and deletes profiles, selects models, edits system prompts, and edits ordered permission rules. It edits the owning global JSONC document in place, keeps comments and unrelated settings, and reports a changed save as successful only after the server confirms the configuration reload; an unchanged save writes nothing and claims no reload.
 
-Status: implemented on `main`. The MVP targets a Windows x64 OpenCode server and loads from a private local plugin directory. It does not publish to a public registry.
+Status: implemented on `main`. The MVP targets a Windows x64 OpenCode server. The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`; it does not publish to a public registry.
 
 - Specification: [docs/spec/subagent-manager.md](docs/spec/subagent-manager.md)
 - Wayfinder map: [issue #1](https://github.com/alexzzzz/opencode-subagents-plugin/issues/1)
@@ -10,15 +10,13 @@ Status: implemented on `main`. The MVP targets a Windows x64 OpenCode server and
 
 ## Install
 
-Add the package directory to the global configuration:
-
-```jsonc
-{
-  "plugins": [
-    { "package": "G:/path/to/opencode-subagents-plugin" }
-  ]
-}
+```sh
+opencode plugin add @alexzzzz/opencode-subagents-plugin
 ```
+
+Or keep `@alexzzzz/opencode-subagents-plugin@latest` in the `plugins` array of
+`~/.config/opencode/opencode.jsonc`. Update with
+`opencode plugin update @alexzzzz/opencode-subagents-plugin`.
 
 Restart OpenCode, open the command palette, and run the Subagent Manager command.
 
