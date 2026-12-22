@@ -435,6 +435,7 @@ async function replaceWithRetry(input: {
         win32Error: code,
         recoveryRequired: true,
         committed: false,
+        preserveTemporary: true,
       }
     }
 
