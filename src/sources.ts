@@ -8,7 +8,7 @@ import {
   isHiddenBuiltinAgentID,
   VISIBLE_BUILTIN_IDS,
 } from "./identity.ts"
-import { isPlainObject, parseJsonc } from "./jsonc.ts"
+import { isPlainObject, normalizePermissionRules, parseJsonc } from "./jsonc.ts"
 import { defaultJSONCPath, exists, jsonDocumentPaths } from "./paths.ts"
 import type {
   AgentKind,
@@ -17,7 +17,7 @@ import type {
   SnapshotOutput,
   SourceRef,
 } from "./rpc.ts"
-import type { AgentProfile, OwnedAgentEntry, PermissionEffect, PermissionRule } from "./types.ts"
+import type { AgentProfile, OwnedAgentEntry, PermissionRule } from "./types.ts"
 
 export type JSONDocumentSource = {
   type: "json"
@@ -174,18 +174,6 @@ function isV1Markdown(frontmatter: Record<string, string>): boolean {
 
 export function isV1AgentEntry(entry: Record<string, unknown>): boolean {
   return V1_AGENT_KEYS.some((key) => Object.hasOwn(entry, key))
-}
-
-export function normalizePermissionRules(value: unknown): PermissionRule[] {
-  if (!Array.isArray(value)) return []
-  const rules: PermissionRule[] = []
-  for (const item of value) {
-    if (!isPlainObject(item)) continue
-    if (typeof item.action !== "string" || typeof item.resource !== "string") continue
-    if (item.effect !== "allow" && item.effect !== "ask" && item.effect !== "deny") continue
-    rules.push({ action: item.action, resource: item.resource, effect: item.effect as PermissionEffect })
-  }
-  return rules
 }
 
 function normalizeModelValue(value: unknown): string | null {
