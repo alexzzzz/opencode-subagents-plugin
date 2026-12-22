@@ -25,6 +25,7 @@
     "README.md"
   ],
   "scripts": {
+    "prepare": "node -e \"try{require('node:child_process').execFileSync('git',['config','core.hooksPath','.githooks'],{stdio:'ignore'})}catch{}\"",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "build:native": "bun run scripts/build-native.ts",
