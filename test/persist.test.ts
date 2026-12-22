@@ -340,10 +340,12 @@ describe("save transaction", () => {
     }
   })
 
-  test("routes 1175 and 1176 to recovery and preserves the temporary file with the edited content", async () => {
+  test("preserves the temporary file when 1175 and 1176 exhaust retries", async () => {
     const expected = applyAgentEdit({ text: base, profile: nextProfile, originalId: "reviewer" }).text
     for (const code of [1175, 1176]) {
       const { dir, target } = await fixture()
+      const unrelated = path.join(dir, "keep.txt")
+      await writeFile(unrelated, "keep me", "utf8")
       const native = fakeNative({ script: [code, code, code, code, code] })
       const result = await persistProfile(
         { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
@@ -359,8 +361,44 @@ describe("save transaction", () => {
       expect(native.attempts).toBe(5)
       expect(native.delays).toEqual([50, 100, 200, 400])
       expect(await readFile(target, "utf8")).toBe(base)
+      expect(await readFile(unrelated, "utf8")).toBe("keep me")
       expect(native.lastTemporary).not.toBeNull()
       expect(path.dirname(native.lastTemporary!)).toBe(dir)
+      expect(existsSync(native.lastTemporary!)).toBe(true)
+      expect(await readFile(native.lastTemporary!, "utf8")).toBe(expected)
+      expect((await readdir(dir)).sort()).toEqual(["keep.txt", "opencode.jsonc", path.basename(native.lastTemporary!)])
+    }
+  })
+
+  test("keeps recovery state and the temporary file when a target read fails after 1175 or 1176", async () => {
+    const expected = applyAgentEdit({ text: base, profile: nextProfile, originalId: "reviewer" }).text
+    for (const code of [1175, 1176]) {
+      const { target } = await fixture()
+      const native = fakeNative({ script: [code] })
+      let reads = 0
+      const result = await persistProfile(
+        { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
+        options(native, {
+          readFile: async (pathname) => {
+            reads++
+            if (reads >= 4) {
+              const error = new Error("EBUSY: resource busy or locked") as NodeJS.ErrnoException
+              error.code = "EBUSY"
+              throw error
+            }
+            return readFile(pathname)
+          },
+        }),
+      )
+      expect(result.status).toBe("failed")
+      if (result.status !== "failed") return
+      expect(result.stage).toBe("replace")
+      expect(result.win32Error).toBe(code)
+      expect(result.recoveryRequired).toBe(true)
+      expect(result.message).toBe(`ReplaceFileW reported Win32 error ${code}; target, temporary, and backup state must be inspected.`)
+      expect(native.attempts).toBe(1)
+      expect(await readFile(target, "utf8")).toBe(base)
+      expect(native.lastTemporary).not.toBeNull()
       expect(existsSync(native.lastTemporary!)).toBe(true)
       expect(await readFile(native.lastTemporary!, "utf8")).toBe(expected)
     }

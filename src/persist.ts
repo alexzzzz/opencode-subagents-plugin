@@ -234,7 +234,7 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
         return conflictResult(input.targetPath, current.hash, replacement.currentHash)
       }
       if (replacement.status === "failed") {
-        if (!replacement.committed && !replacement.preserveTemporary) {
+        if (!replacement.preserveTemporary) {
           await removeIfExists(temporaryPath)
         }
         temporaryPath = null
@@ -365,18 +365,30 @@ function failed(
   return { status: "failed", path, stage, message, win32Error, backupPath, recoveryRequired }
 }
 
+type FailedReplacement = {
+  status: "failed"
+  stage: string
+  message: string
+  win32Error: number | null
+  recoveryRequired: boolean
+  preserveTemporary?: boolean
+}
+
 type ReplaceResult =
   | { status: "ok" }
   | { status: "conflict"; currentHash: string | null }
-  | {
-      status: "failed"
-      stage: string
-      message: string
-      win32Error: number | null
-      recoveryRequired: boolean
-      committed: boolean
-      preserveTemporary?: boolean
-    }
+  | FailedReplacement
+
+function inspectReplacementFailure(code: number): FailedReplacement {
+  return {
+    status: "failed",
+    stage: "replace",
+    message: `ReplaceFileW reported Win32 error ${code}; target, temporary, and backup state must be inspected.`,
+    win32Error: code,
+    recoveryRequired: true,
+    preserveTemporary: true,
+  }
+}
 
 async function replaceWithRetry(input: {
   native: NativeHelper
@@ -393,15 +405,17 @@ async function replaceWithRetry(input: {
     if (result.ok) return { status: "ok" }
 
     const code = result.win32Error
+    const needsInspection =
+      code === WIN32_ERROR.UNABLE_TO_REMOVE_REPLACED || code === WIN32_ERROR.UNABLE_TO_MOVE_REPLACEMENT
     const currentResult = await input.readCurrent(input.target)
     if (!currentResult.ok) {
+      if (needsInspection) return inspectReplacementFailure(code)
       return {
         status: "failed",
         stage: "read",
         message: currentResult.message,
         win32Error: code,
         recoveryRequired: false,
-        committed: false,
       }
     }
     const current = currentResult.file
@@ -419,24 +433,15 @@ async function replaceWithRetry(input: {
         message: `ReplaceFileW failed after ${attempt + 1} attempts with Win32 error ${code}.`,
         win32Error: code,
         recoveryRequired: false,
-        committed: false,
       }
     }
 
-    if (code === WIN32_ERROR.UNABLE_TO_REMOVE_REPLACED || code === WIN32_ERROR.UNABLE_TO_MOVE_REPLACEMENT) {
+    if (needsInspection) {
       if (current.hash === input.originalHash && attempt < RETRY_DELAYS.length) {
         await input.sleep(RETRY_DELAYS[attempt]!)
         continue
       }
-      return {
-        status: "failed",
-        stage: "replace",
-        message: `ReplaceFileW reported Win32 error ${code}; target, temporary, and backup state must be inspected.`,
-        win32Error: code,
-        recoveryRequired: true,
-        committed: false,
-        preserveTemporary: true,
-      }
+      return inspectReplacementFailure(code)
     }
 
     if (code === WIN32_ERROR.UNABLE_TO_MOVE_REPLACEMENT_2) {
@@ -447,7 +452,6 @@ async function replaceWithRetry(input: {
           "ReplaceFileW reported Win32 error 1177. The original may be at the backup path and the replacement may have inherited metadata. Inspect the target, temporary, and backup before retrying.",
         win32Error: code,
         recoveryRequired: true,
-        committed: false,
         preserveTemporary: true,
       }
     }
@@ -459,7 +463,6 @@ async function replaceWithRetry(input: {
         message: `ReplaceFileW was denied or blocked by a security product (Win32 error ${code}). The target was not overwritten.`,
         win32Error: code,
         recoveryRequired: false,
-        committed: false,
       }
     }
 
@@ -469,7 +472,6 @@ async function replaceWithRetry(input: {
       message: `ReplaceFileW failed with Win32 error ${code}.`,
       win32Error: code,
       recoveryRequired: false,
-      committed: false,
     }
   }
   return {
@@ -478,7 +480,6 @@ async function replaceWithRetry(input: {
     message: "ReplaceFileW exhausted its retry budget.",
     win32Error: null,
     recoveryRequired: false,
-    committed: false,
   }
 }
 
