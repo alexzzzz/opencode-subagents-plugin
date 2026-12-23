@@ -37,7 +37,7 @@ std::string GetStringArgument(napi_env env, napi_value value) {
   return std::string(buffer.data(), length);
 }
 
-napi_value MakeResult(napi_env env, bool ok, DWORD win32_error) {
+napi_value MakeResult(napi_env env, bool ok, DWORD win32_error, const std::string& identity = std::string()) {
   napi_value result = nullptr;
   napi_create_object(env, &result);
   napi_value ok_value = nullptr;
@@ -46,6 +46,11 @@ napi_value MakeResult(napi_env env, bool ok, DWORD win32_error) {
   napi_value error_value = nullptr;
   napi_create_uint32(env, static_cast<uint32_t>(win32_error), &error_value);
   napi_set_named_property(env, result, "win32Error", error_value);
+  if (ok && !identity.empty()) {
+    napi_value identity_value = nullptr;
+    napi_create_string_utf8(env, identity.c_str(), identity.size(), &identity_value);
+    napi_set_named_property(env, result, "identity", identity_value);
+  }
   return result;
 }
 
@@ -117,13 +122,22 @@ napi_value WriteTemporary(napi_env env, napi_callback_info info) {
   }
 
   if (error == ERROR_SUCCESS && !FlushFileBuffers(handle)) error = GetLastError();
+  std::string identity;
+  if (error == ERROR_SUCCESS) {
+    BY_HANDLE_FILE_INFORMATION file_info{};
+    if (GetFileInformationByHandle(handle, &file_info)) {
+      const ULONGLONG file_index =
+          (static_cast<ULONGLONG>(file_info.nFileIndexHigh) << 32) | file_info.nFileIndexLow;
+      identity = std::to_string(file_info.dwVolumeSerialNumber) + ":" + std::to_string(file_index);
+    }
+  }
   if (!CloseHandle(handle) && error == ERROR_SUCCESS) error = GetLastError();
 
   if (error != ERROR_SUCCESS) {
     DeleteFileW(wide_path.c_str());
     return MakeResult(env, false, error);
   }
-  return MakeResult(env, true, ERROR_SUCCESS);
+  return MakeResult(env, true, ERROR_SUCCESS, identity);
 }
 
 napi_value ReplaceFile(napi_env env, napi_callback_info info) {

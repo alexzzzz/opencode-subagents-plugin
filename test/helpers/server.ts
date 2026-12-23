@@ -1,4 +1,4 @@
-import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -97,7 +97,8 @@ export function createFakeNativeHelper(options: FakeNativeOptions = {}): FakeNat
         if (code === "EACCES" || code === "EPERM") return { ok: false, win32Error: 5 }
         throw error
       }
-      return { ok: true, win32Error: 0 }
+      const info = statSync(pathname, { bigint: true })
+      return { ok: true, win32Error: 0, identity: `${info.dev}:${info.ino}` }
     },
     replaceFile(target, temporary, backup) {
       fake.attempts++

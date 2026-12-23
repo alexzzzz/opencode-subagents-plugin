@@ -7,6 +7,8 @@ import type { NativeStatus } from "./rpc.ts"
 export type NativeResult = {
   ok: boolean
   win32Error: number
+  /** File identity captured from the open handle when this call created a file. */
+  identity?: string | null
 }
 
 export type DaclResult = {
