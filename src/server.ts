@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
+import { pruneBackups } from "./backups.ts"
 import {
   DUPLICATE_AGENT_ID_MESSAGE,
   existingAgentIDs,
@@ -71,6 +72,7 @@ export type ServerPluginDependencies = {
   loadNative?: () => Promise<LoadedNative>
   reloadTiming?: ReloadWaitOptions
   fileReadOptions?: FileReadOptions
+  keepBackups?: number
 }
 
 export function createServerPlugin(dependencies: ServerPluginDependencies = {}) {
@@ -87,6 +89,7 @@ export function createServerPlugin(dependencies: ServerPluginDependencies = {}) 
         helper: native.helper,
         reloadTiming: dependencies.reloadTiming ?? {},
         fileReadOptions: dependencies.fileReadOptions ?? {},
+        keepBackups: dependencies.keepBackups ?? 3,
         pendingRechecks: new Map<string, RecheckDescriptor>(),
       }
 
@@ -112,6 +115,7 @@ type ManagerState = {
   helper: NativeHelper | null
   reloadTiming: ReloadWaitOptions
   fileReadOptions: FileReadOptions
+  keepBackups: number
   pendingRechecks: Map<string, RecheckDescriptor>
 }
 
@@ -235,7 +239,8 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
         context,
         id: profile.id,
         saved,
-        before: prepared.before,
+        before: prepared.verificationBefore,
+        identityChanged: prepared.identityChanged,
         watch,
         ...state.reloadTiming,
       }),
@@ -243,7 +248,8 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
       kind: "save",
       agentId: profile.id,
       saved,
-      before: prepared.before,
+      before: prepared.verificationBefore,
+      ...(prepared.identityChanged ? { identityChanged: true } : {}),
       path: persisted.path,
       hash: persisted.hash,
       backupPath: persisted.backupPath,
@@ -308,6 +314,7 @@ async function runPersistTransaction(
       }
     }
     state.pendingRechecks.delete(transaction.agentId.toLowerCase())
+    await pruneConfirmedBackups(state, persisted.path, persisted.backupPath)
     return {
       status: "saved",
       path: persisted.path,
@@ -321,6 +328,11 @@ async function runPersistTransaction(
   } finally {
     watchHolder.current?.dispose()
   }
+}
+
+async function pruneConfirmedBackups(state: ManagerState, targetPath: string, backupPath: string | null): Promise<void> {
+  if (backupPath === null) return
+  await pruneBackups(targetPath, state.keepBackups, backupPath)
 }
 
 function maskedWarning(kind: RecheckDescriptor["kind"]): string {
@@ -364,6 +376,7 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, input: Rec
             id: descriptor.agentId,
             saved: descriptor.saved,
             before: descriptor.before,
+            identityChanged: descriptor.identityChanged,
             watch,
             ...state.reloadTiming,
           })
@@ -386,6 +399,7 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, input: Rec
       }
     }
     state.pendingRechecks.delete(descriptor.agentId.toLowerCase())
+    await pruneConfirmedBackups(state, descriptor.path, descriptor.backupPath)
     return {
       status: "saved",
       path: descriptor.path,
@@ -503,6 +517,8 @@ type PreparedEdit =
       persistOriginalId: string | null
       agent: AgentState | null
       before: PreWriteState
+      verificationBefore: PreWriteState
+      identityChanged: boolean
     }
   | { status: "not-ready"; result: SaveResult }
 
@@ -609,16 +625,29 @@ async function prepareEdit(
   }
 
   const originalId = ownedAgentID(existing)
+  const identityChanged =
+    existing !== null && existing.id.toLowerCase() !== input.profile.id.toLowerCase()
+  const before: PreWriteState = {
+    effective: existing?.effective ?? null,
+    owned: originalId === null ? null : preWriteOwnedEntry(sources.documents, originalId),
+  }
+  // A rename moves ownership to the new Agent ID. Its inherited fields belong
+  // to that ID's pre-write baseline, not to the old ID's effective agent.
+  const targetBaseline = identityChanged
+    ? snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.profile.id.toLowerCase())?.effective ?? null
+    : null
+  const verificationBefore: PreWriteState = identityChanged
+    ? { effective: targetBaseline, owned: before.owned }
+    : before
   return {
     status: "ready",
     targetPath: input.targetPath,
     baseHash: input.baseHash,
     persistOriginalId: originalId,
     agent: existing,
-    before: {
-      effective: existing?.effective ?? null,
-      owned: originalId === null ? null : preWriteOwnedEntry(sources.documents, originalId),
-    },
+    before,
+    verificationBefore,
+    identityChanged,
   }
 }
 

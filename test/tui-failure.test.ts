@@ -6,6 +6,7 @@ import {
   failureTitle,
   loadRetryOnClose,
   recordFailure,
+  recordResultFailure,
 } from "../src/tui/failure.ts"
 
 describe("failure path selection", () => {
@@ -32,19 +33,59 @@ describe("failed operation record", () => {
       kind: "save",
       message: "write failed",
       targetPath: "C:/config/opencode.jsonc",
+      recoveryRequired: false,
+      backupPath: null,
     })
     expect(recordFailure("remove", "lock busy", "C:/config/opencode.jsonc")).toEqual({
       kind: "remove",
       message: "lock busy",
       targetPath: "C:/config/opencode.jsonc",
+      recoveryRequired: false,
+      backupPath: null,
     })
     expect(recordFailure("load", "rpc unavailable", null)).toEqual({
       kind: "load",
       message: "rpc unavailable",
       targetPath: null,
+      recoveryRequired: false,
+      backupPath: null,
     })
   })
 
+  test("keeps the recovery-required flag and backup path from failed save and removal results", () => {
+    const failedSave = {
+      status: "failed" as const,
+      path: "C:/config/opencode.jsonc",
+      stage: "recovery",
+      message: "ReplaceFileW reported Win32 error 1177.",
+      win32Error: 1177,
+      backupPath: "C:/config/.subagents-20261125.bak",
+      recoveryRequired: true,
+    }
+    const failedRemove = {
+      status: "failed" as const,
+      path: "C:/config/opencode.jsonc",
+      stage: "replace",
+      message: "ReplaceFileW failed.",
+      win32Error: 1175,
+      backupPath: "C:/config/.subagents-20261125-remove.bak",
+      recoveryRequired: true,
+    }
+    expect(recordResultFailure("save", failedSave, "C:/config/opencode.jsonc")).toEqual({
+      kind: "save",
+      message: "recovery: ReplaceFileW reported Win32 error 1177.",
+      targetPath: "C:/config/opencode.jsonc",
+      recoveryRequired: true,
+      backupPath: "C:/config/.subagents-20261125.bak",
+    })
+    expect(recordResultFailure("remove", failedRemove, "C:/config/opencode.jsonc")).toEqual({
+      kind: "remove",
+      message: "replace: ReplaceFileW failed.",
+      targetPath: "C:/config/opencode.jsonc",
+      recoveryRequired: true,
+      backupPath: "C:/config/.subagents-20261125-remove.bak",
+    })
+  })
 })
 
 describe("failure title", () => {
@@ -88,6 +129,42 @@ describe("failure hint selection", () => {
       "The agent was not removed. The target was left unchanged or is recoverable from its protected backup. Press Esc to close this message.",
     )
     expect(hint).not.toContain("Ctrl+S")
+  })
+
+  test("warns that the target may have changed and names the backup for a recovery-required save", () => {
+    const hint = failureHint(
+      recordFailure(
+        "save",
+        "recovery: ReplaceFileW reported Win32 error 1177.",
+        "C:/config/opencode.jsonc",
+        true,
+        "C:/config/.subagents-20261125.bak",
+      ),
+      { retrySave: true, busy: false },
+    )
+    expect(hint).toContain("The target may have changed.")
+    expect(hint).toContain("C:/config/.subagents-20261125.bak")
+    expect(hint).toContain("Ctrl+S")
+    expect(hint).not.toContain("left unchanged")
+    expect(hint).not.toContain("recoverable from its protected backup")
+  })
+
+  test("warns that the target may have changed and names the backup for a recovery-required removal", () => {
+    const hint = failureHint(
+      recordFailure(
+        "remove",
+        "recovery: ReplaceFileW reported Win32 error 1177.",
+        "C:/config/opencode.jsonc",
+        true,
+        "C:/config/.subagents-20261125-remove.bak",
+      ),
+      { retrySave: false, busy: false },
+    )
+    expect(hint).toContain("The target may have changed.")
+    expect(hint).toContain("C:/config/.subagents-20261125-remove.bak")
+    expect(hint).not.toContain("left unchanged")
+    expect(hint).not.toContain("recoverable from its protected backup")
+    expect(hint).not.toContain("The agent was not removed.")
   })
 
   test("offers retry for a failed initial load without save-failure wording", () => {

@@ -682,25 +682,44 @@ describe("save transaction", () => {
     }
   })
 
-  test("keeps exactly three plugin backups after a successful save", async () => {
+  test("returns the new backup path and leaves all existing backups for confirmed reload pruning", async () => {
     const { dir, target } = await fixture()
-    for (const name of [
+    const oldNames = [
       "opencode.jsonc.subagents-20260101T000000Z-a.bak",
       "opencode.jsonc.subagents-20260102T000000Z-b.bak",
       "opencode.jsonc.subagents-20260103T000000Z-c.bak",
-      "opencode.jsonc.subagents-20260104T000000Z-d.bak",
-    ]) {
-      writeFileSync(path.join(dir, name), "old", "utf8")
-    }
+    ]
+    for (const name of oldNames) writeFileSync(path.join(dir, name), "old", "utf8")
     const result = await persistProfile(
       { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(fakeNative()),
     )
     expect(result.status).toBe("committed")
-    expect(await listBackups(target)).toHaveLength(3)
+    if (result.status !== "committed") return
+    expect(result.backupPath).not.toBeNull()
+    expect(await readFile(result.backupPath!, "utf8")).toBe(base)
+    const remaining = (await listBackups(target)).map((backup) => path.basename(backup)).sort()
+    expect(remaining).toEqual([...oldNames, path.basename(result.backupPath!)].sort())
   })
 
-  test("keeps the reported backup after a clock rollback between saves", async () => {
+  test("does not prune backups when replacement fails before replacing the target", async () => {
+    const { dir, target } = await fixture()
+    const oldNames = [
+      "opencode.jsonc.subagents-20260101T000000Z-a.bak",
+      "opencode.jsonc.subagents-20260102T000000Z-b.bak",
+      "opencode.jsonc.subagents-20260103T000000Z-c.bak",
+    ]
+    for (const name of oldNames) writeFileSync(path.join(dir, name), "old", "utf8")
+    const result = await persistProfile(
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
+      options(fakeNative({ writeError: 5 })),
+    )
+    expect(result.status).toBe("failed")
+    const remaining = (await listBackups(target)).map((backup) => path.basename(backup)).sort()
+    expect(remaining).toEqual([...oldNames].sort())
+  })
+
+  test("returns the reported backup after a clock rollback between saves without pruning", async () => {
     const { dir, target } = await fixture()
     const first = await persistProfile(
       { targetPath: target, baseHash: sha256Text(base), profile: { ...nextProfile, description: "First" }, originalId: "reviewer" },
@@ -729,8 +748,89 @@ describe("save transaction", () => {
     expect(existsSync(second.backupPath!)).toBe(true)
     expect(await readFile(second.backupPath!, "utf8")).toContain('"description": "First"')
     const remaining = (await listBackups(target)).map((backup) => path.basename(backup))
-    expect(remaining).toHaveLength(3)
+    expect(remaining).toHaveLength(4)
     expect(remaining).toContain("opencode.jsonc.subagents-20200101T000000Z-rolled.bak")
+    expect(remaining).toContain(path.basename(first.backupPath!))
+  })
+
+  test("round-trips commented permissions across description and single-rule saves on disk", async () => {
+    const text = `{
+  // global note
+  "agents": {
+    "reviewer": {
+      "description": "Old description",
+      "mode": "subagent",
+      "permissions": [
+        // first rule note
+        { "action": "edit", "resource": "*", "effect": "ask" }, // beside first
+        // second rule note
+        { "action": "read", "resource": "src/**", "effect": "allow" }, // beside second
+      ],
+    },
+  },
+}
+`
+    const { target } = await fixture(text)
+    const descriptionSave = await persistProfile(
+      {
+        targetPath: target,
+        baseHash: sha256Text(text),
+        profile: {
+          id: "reviewer",
+          description: "New description",
+          model: null,
+          system: "",
+          permissions: [
+            { action: "edit", resource: "*", effect: "ask" },
+            { action: "read", resource: "src/**", effect: "allow" },
+          ],
+        },
+        originalId: "reviewer",
+      },
+      options(fakeNative(), { now: () => new Date("2026-11-25T12:00:00Z"), random: () => "desc" }),
+    )
+    expect(descriptionSave.status).toBe("committed")
+    if (descriptionSave.status !== "committed") return
+    const afterDescription = await readFile(target, "utf8")
+    expect(afterDescription).toBe(text.replace('"Old description"', '"New description"'))
+    expect(afterDescription).toContain("// first rule note")
+    expect(afterDescription).toContain("// beside first")
+    expect(afterDescription).toContain("// second rule note")
+    expect(afterDescription).toContain("// beside second")
+    expect(await readFile(descriptionSave.backupPath!, "utf8")).toBe(text)
+
+    const ruleSave = await persistProfile(
+      {
+        targetPath: target,
+        baseHash: descriptionSave.hash,
+        profile: {
+          id: "reviewer",
+          description: "New description",
+          model: null,
+          system: "",
+          permissions: [
+            { action: "edit", resource: "*", effect: "ask" },
+            { action: "read", resource: "src/**", effect: "deny" },
+          ],
+        },
+        originalId: "reviewer",
+      },
+      options(fakeNative(), { now: () => new Date("2026-11-25T12:01:00Z"), random: () => "rule" }),
+    )
+    expect(ruleSave.status).toBe("committed")
+    if (ruleSave.status !== "committed") return
+    const finalText = await readFile(target, "utf8")
+    expect(finalText).toContain("// global note")
+    expect(finalText).toContain("// first rule note")
+    expect(finalText).toContain('{ "action": "edit", "resource": "*", "effect": "ask" }, // beside first')
+    expect(finalText).toContain("// second rule note")
+    expect(finalText).toContain('{ "action": "read", "resource": "src/**", "effect": "deny" }, // beside second')
+    const parsed = parseJsoncStrict(finalText) as any
+    expect(parsed.agents.reviewer.permissions).toEqual([
+      { action: "edit", resource: "*", effect: "ask" },
+      { action: "read", resource: "src/**", effect: "deny" },
+    ])
+    expect(await readFile(ruleSave.backupPath!, "utf8")).toBe(afterDescription)
   })
 
   test("uses a same-directory backup name with a non-config suffix", () => {

@@ -4,12 +4,21 @@ export type FailedOperation = Readonly<{
   kind: FailedOperationKind
   message: string
   targetPath: string | null
+  recoveryRequired: boolean
+  backupPath: string | null
 }>
 
 export type FailureResult =
   | Readonly<{ status: "read-only"; path: string; reason: string }>
   | Readonly<{ status: "conflict"; path: string; message: string }>
-  | Readonly<{ status: "failed"; path: string; stage: string; message: string }>
+  | Readonly<{
+      status: "failed"
+      path: string
+      stage: string
+      message: string
+      recoveryRequired?: boolean
+      backupPath?: string | null
+    }>
 
 export type FailureHintOptions = Readonly<{
   retrySave: boolean
@@ -20,18 +29,39 @@ type FailureDescriptor = Readonly<{
   title: string
   retrySave: boolean
   retryLoadOnClose: boolean
-  hint: (options: FailureHintOptions) => string
+  hint: (failure: FailedOperation, options: FailureHintOptions) => string
 }>
 
 const TARGET_REASSURANCE = "The target was left unchanged or is recoverable from its protected backup."
+const RECOVERY_WARNING = "The target may have changed."
 const CLOSE_HINT = "Press Esc to close this message."
 
-function saveHint(options: FailureHintOptions): string {
+function recoveryHint(failure: FailedOperation, tail: string): string {
+  const backup = failure.backupPath ? ` A protected backup is at ${failure.backupPath}.` : ""
+  return `${RECOVERY_WARNING}${backup} ${tail}`
+}
+
+function saveHint(failure: FailedOperation, options: FailureHintOptions): string {
+  if (failure.recoveryRequired) {
+    if (options.retrySave) {
+      return recoveryHint(
+        failure,
+        "Inspect it before retrying. Press Ctrl+S to retry after fixing the cause, or Esc to close this message.",
+      )
+    }
+    if (options.busy) return recoveryHint(failure, "Inspect it before continuing.")
+    return recoveryHint(failure, `${CLOSE_HINT}`)
+  }
   if (options.retrySave) {
     return `${TARGET_REASSURANCE} Press Ctrl+S to retry after fixing the cause, or Esc to close this message.`
   }
   if (options.busy) return TARGET_REASSURANCE
   return `${TARGET_REASSURANCE} ${CLOSE_HINT}`
+}
+
+function removeHint(failure: FailedOperation): string {
+  if (failure.recoveryRequired) return recoveryHint(failure, CLOSE_HINT)
+  return `The agent was not removed. ${TARGET_REASSURANCE} ${CLOSE_HINT}`
 }
 
 const FAILURE_DESCRIPTORS: Record<FailedOperationKind, FailureDescriptor> = {
@@ -45,7 +75,7 @@ const FAILURE_DESCRIPTORS: Record<FailedOperationKind, FailureDescriptor> = {
     title: "Removal failed",
     retrySave: false,
     retryLoadOnClose: false,
-    hint: () => `The agent was not removed. ${TARGET_REASSURANCE} ${CLOSE_HINT}`,
+    hint: removeHint,
   },
   load: {
     title: "Load failed",
@@ -69,8 +99,10 @@ export function recordFailure(
   kind: FailedOperationKind,
   message: string,
   targetPath: string | null = null,
+  recoveryRequired = false,
+  backupPath: string | null = null,
 ): FailedOperation {
-  return Object.freeze({ kind, message, targetPath })
+  return Object.freeze({ kind, message, targetPath, recoveryRequired, backupPath })
 }
 
 export function recordResultFailure(
@@ -81,7 +113,13 @@ export function recordResultFailure(
   const targetPath = failurePath(result.path, fallbackPath)
   if (result.status === "read-only") return recordFailure(kind, result.reason, targetPath)
   if (result.status === "conflict") return recordFailure(kind, result.message, targetPath)
-  return recordFailure(kind, `${result.stage}: ${result.message}`, targetPath)
+  return recordFailure(
+    kind,
+    `${result.stage}: ${result.message}`,
+    targetPath,
+    result.recoveryRequired === true,
+    result.backupPath ?? null,
+  )
 }
 
 export function failureTitle(failure: FailedOperation | null): string {
@@ -95,7 +133,7 @@ export function failureSaveRetryEnabled(failure: FailedOperation | null, canSave
 
 export function failureHint(failure: FailedOperation | null, options: FailureHintOptions): string {
   if (failure === null) return CLOSE_HINT
-  return FAILURE_DESCRIPTORS[failure.kind].hint(options)
+  return FAILURE_DESCRIPTORS[failure.kind].hint(failure, options)
 }
 
 export function loadRetryOnClose(failure: FailedOperation | null): boolean {
