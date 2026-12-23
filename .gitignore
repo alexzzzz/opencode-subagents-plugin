@@ -3,3 +3,9 @@ temp/
 node_modules/
 dist/
 native/build/
+.publish-registry.json
+.githooks/
+scripts/publish-registry.mjs
+scripts/publish-registry.d.mts
+test/pre-push.test.ts
+test/publish-registry.test.ts
