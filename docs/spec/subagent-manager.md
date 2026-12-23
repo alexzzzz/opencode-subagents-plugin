@@ -212,7 +212,7 @@ Removal and reset verification compares the current effective agent strictly wit
 
 An existing target is published by creating a protected backup with a non-config suffix, writing a same-directory temporary file with a protected DACL, flushing it, replacing the target with `ReplaceFileW` through the native helper, and verifying the target hash and DACL against the written content and the backup.
 
-A missing target is created directly at its path by the native helper's exclusive protected creation operation (`CREATE_NEW` with a protected DACL), which writes and flushes the content. The server then verifies the resulting target hash. If the target exists when creation is attempted, the save returns a conflict and leaves the external file untouched. A failed attempt removes only output created by that attempt. Plain filesystem rename is never used to publish the new configuration.
+A missing target is created directly at its path by the native helper's exclusive protected creation operation (`CREATE_NEW` with a protected DACL), which writes and flushes the content and captures the created file's identity. The server then verifies the resulting target hash. If the target exists when creation is attempted, the save returns a conflict and leaves the external file untouched. A failed creation operation removes only output created by that attempt. A failed post-creation verification keeps the file and reports recovery required instead of unlinking content that may have been changed in place; when verification cannot read the target or its identity after retries, the save returns a structured read failure. Plain filesystem rename is never used to publish the new configuration.
 
 Before taking the lock, the server applies the edit to the current target content. When the edited document would be identical, the save is a no-op: it performs no locking, file write, backup, watcher subscription, or reload verification, and does not report a reload. The dialog disables Save for an unchanged draft, and the server still treats identical edited text as unchanged when called directly.
 
@@ -243,7 +243,7 @@ A successful global save remains saved when a project, system, or managed source
 - A missing target configuration is created directly at its path through exclusive, protected creation. Existing targets use a same-directory temporary file, a protected backup, and `ReplaceFileW`. Plain filesystem rename is not used.
 - Keep a plugin-owned lock file next to the target with a PID and timestamp. Use an exclusive create and a stale-lock recovery path.
 - Read resource-busy or permission errors on a target during save as sharing violations, retry them with 50, 100, 200, and 400 ms delays, and after the retry budget return a structured failed result carrying stage `read` and error details.
-- Keep the last three backups per configuration file. Use names such as `.subagents-<timestamp>.bak`.
+- Keep the last three backups per configuration file after reload is confirmed. Prune only after reload verification succeeds, keeping the current backup protected while pruning; while reload is unconfirmed or a save failed, keep every older backup and the new backup. Use names such as `.subagents-<timestamp>.bak`.
 - Keep backups beside the config with the same protection as the target. Never write backups to the repository or logs.
 - Do not write `permissions: []` as a reset. It adds no rules and does not clear inherited rules.
 - Detect V1 versus V2 before editing. Never mix V1 and V2 fields in one partial rewrite.
@@ -251,7 +251,7 @@ A successful global save remains saved when a project, system, or managed source
 
 ## Native helper
 
-The helper is a small N-API addon with three operations: `writeTemporary` creates a file exclusively with a protected DACL, writes and flushes the bytes, and removes only its own failed output; `replaceFile` calls `ReplaceFileW` with `dwReplaceFlags = 0`; `sameDacl` compares the DACL entries of two paths. Every operation returns the exact Win32 error code. It does not expose generic filesystem access.
+The helper is a small N-API addon with three operations: `writeTemporary` creates a file exclusively with a protected DACL, writes and flushes the bytes, captures the created file's identity, and removes only its own failed output; `replaceFile` calls `ReplaceFileW` with `dwReplaceFlags = 0`; `sameDacl` compares the DACL entries of two paths. Every operation returns the exact Win32 error code, including when identity capture fails after creation. It does not expose generic filesystem access.
 
 Packaging:
 

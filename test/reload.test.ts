@@ -851,13 +851,6 @@ describe("rename reload verification", () => {
     system: null,
     permissions: [oldRule],
   }
-  const oldEffective = effective({
-    id: "build",
-    description: "Old build override",
-    model: "anthropic/claude",
-    system: "Build prompt",
-    permissions: [baseRule, oldRule],
-  })
   const renamedSaved: OwnedAgentEntry = {
     description: "Renamed profile",
     model: null,
@@ -865,7 +858,7 @@ describe("rename reload verification", () => {
     permissions: [],
   }
 
-  test("accepts a built-in override renamed to a custom Agent ID when the new effective agent has no prompt", async () => {
+  test("reports unconfirmed when a built-in override is renamed to a new custom ID without an observed reload event", async () => {
     const ctx = context(
       effective({
         id: "reviewer",
@@ -879,14 +872,44 @@ describe("rename reload verification", () => {
       context: ctx,
       id: "reviewer",
       saved: renamedSaved,
-      before: { effective: oldEffective, owned: oldOwned },
+      before: { effective: null, owned: oldOwned },
       identityChanged: true,
       timeoutMs: 100,
       pollMs: 1,
       ...fakeClock(),
     })
+    expect(result.verified).toBe(false)
+    expect(result.masked).toBe(false)
+    expect(result.reason).toContain("did not confirm")
+  })
+
+  test("accepts a built-in override renamed to a custom Agent ID when the new effective agent has no prompt and the reload event settled", async () => {
+    const ctx = context(
+      effective({
+        id: "reviewer",
+        description: "Renamed profile",
+        model: null,
+        system: null,
+        permissions: [],
+      }),
+    )
+    const watch = watchReload(ctx)
+    ctx.trigger()
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: renamedSaved,
+      before: { effective: null, owned: oldOwned },
+      identityChanged: true,
+      watch,
+      timeoutMs: 100,
+      pollMs: 10,
+      settleMs: 30,
+      ...fakeClock(),
+    })
     expect(result.verified).toBe(true)
     expect(result.masked).toBe(false)
+    expect(result.eventObserved).toBe(true)
     expect(result.effective?.id).toBe("reviewer")
   })
 
@@ -930,13 +953,7 @@ describe("rename reload verification", () => {
       id: "general",
       saved: { description: "Custom general override", model: null, system: null, permissions: [] },
       before: {
-        effective: effective({
-          id: "reviewer",
-          description: "Old reviewer",
-          model: "openai/old",
-          system: "Old prompt",
-          permissions: [oldRule],
-        }),
+        effective: null,
         owned: oldOwned,
       },
       identityChanged: true,
@@ -965,7 +982,7 @@ describe("rename reload verification", () => {
       context: ctx,
       id: "reviewer",
       saved: renamedSaved,
-      before: { effective: oldEffective, owned: oldOwned },
+      before: { effective: null, owned: oldOwned },
       identityChanged: true,
       timeoutMs: 50,
       pollMs: 10,
@@ -973,6 +990,62 @@ describe("rename reload verification", () => {
     })
     expect(result.verified).toBe(false)
     expect(result.reason).toContain("did not confirm")
+  })
+
+  test("reports a stale removed owned permission rule as masked after a settled rename without a target baseline", async () => {
+    const ctx = context(
+      effective({
+        id: "reviewer",
+        description: "Renamed profile",
+        model: null,
+        system: null,
+        permissions: [newRule, oldRule],
+      }),
+    )
+    const watch = watchReload(ctx)
+    ctx.trigger()
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: { ...renamedSaved, permissions: [newRule] },
+      before: { effective: null, owned: owned({ system: null, model: null, permissions: [oldRule, newRule] }) },
+      identityChanged: true,
+      watch,
+      timeoutMs: 100,
+      pollMs: 10,
+      settleMs: 30,
+      ...fakeClock(),
+    })
+    expect(result.masked).toBe(true)
+    expect(result.eventObserved).toBe(true)
+  })
+
+  test("reports removed owned rules as masked when a renamed entry removes all rules without a target baseline", async () => {
+    const ctx = context(
+      effective({
+        id: "reviewer",
+        description: "Renamed profile",
+        model: null,
+        system: null,
+        permissions: [oldRule],
+      }),
+    )
+    const watch = watchReload(ctx)
+    ctx.trigger()
+    const result = await verifyReload({
+      context: ctx,
+      id: "reviewer",
+      saved: renamedSaved,
+      before: { effective: null, owned: oldOwned },
+      identityChanged: true,
+      watch,
+      timeoutMs: 100,
+      pollMs: 10,
+      settleMs: 30,
+      ...fakeClock(),
+    })
+    expect(result.masked).toBe(true)
+    expect(result.eventObserved).toBe(true)
   })
 
   test("keeps owned description, model, system, and permission fields verified after rename", async () => {
@@ -995,7 +1068,7 @@ describe("rename reload verification", () => {
       context: matching,
       id: "renamed",
       saved: savedOwned,
-      before: { effective: oldEffective, owned: oldOwned },
+      before: { effective: null, owned: oldOwned },
       identityChanged: true,
       timeoutMs: 100,
       pollMs: 1,
@@ -1017,7 +1090,7 @@ describe("rename reload verification", () => {
       context: missingSystem,
       id: "renamed",
       saved: savedOwned,
-      before: { effective: oldEffective, owned: oldOwned },
+      before: { effective: null, owned: oldOwned },
       identityChanged: true,
       timeoutMs: 50,
       pollMs: 10,

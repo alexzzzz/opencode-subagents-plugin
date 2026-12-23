@@ -1,7 +1,7 @@
 // Windows-only N-API helper for the Subagent Manager persistence path.
 //
 // It deliberately exposes only three operations:
-//   writeTemporary(path, bytes) -> { ok, win32Error }
+//   writeTemporary(path, bytes) -> { ok, win32Error, identity }
 //   replaceFile(target, temporary, backup) -> { ok, win32Error }
 //   sameDacl(first, second) -> { ok, matches, win32Error }
 //
@@ -129,6 +129,8 @@ napi_value WriteTemporary(napi_env env, napi_callback_info info) {
       const ULONGLONG file_index =
           (static_cast<ULONGLONG>(file_info.nFileIndexHigh) << 32) | file_info.nFileIndexLow;
       identity = std::to_string(file_info.dwVolumeSerialNumber) + ":" + std::to_string(file_index);
+    } else {
+      error = GetLastError();
     }
   }
   if (!CloseHandle(handle) && error == ERROR_SUCCESS) error = GetLastError();

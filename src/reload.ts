@@ -1,4 +1,4 @@
-import { formatModelRef, modelRefEquals } from "./identity.ts"
+import { formatModelRef, modelRefEquals, permissionRulesEqual, samePermissionRule } from "./identity.ts"
 import type { EffectiveAgent, OwnedAgentEntry, PermissionRule } from "./types.ts"
 
 export type ReloadAgentInfo = {
@@ -80,12 +80,6 @@ export type VerifyReloadInput = ReloadWaitOptions & {
   watch?: ReloadWatch
   /** True when persistence moved an existing entry from another Agent ID to id. */
   identityChanged?: boolean
-  /** Alias for identityChanged. */
-  renamed?: boolean
-  /** Pre-write effective agent of the target ID on rename; null when the target was absent. */
-  targetBefore?: EffectiveAgent | null
-  /** Alias for targetBefore. */
-  targetBaseline?: EffectiveAgent | null
 }
 
 export type VerifyReloadResult = {
@@ -215,17 +209,7 @@ async function waitForReload(input: WaitForReloadInput): Promise<VerifyReloadRes
 }
 
 export async function verifyReload(input: VerifyReloadInput): Promise<VerifyReloadResult> {
-  const { context, id, saved, before, watch, timeoutMs, pollMs, settleMs, sleep, now } = input
-  const explicitBaseline = input.targetBefore !== undefined ? input.targetBefore : input.targetBaseline
-  const explicitBaselineGiven = explicitBaseline !== undefined
-  const beforeMatchesTargetID =
-    before.effective === null || before.effective.id.toLowerCase() === id.toLowerCase()
-  const identityChanged =
-    input.identityChanged === true ||
-    input.renamed === true ||
-    (before.effective !== null && !beforeMatchesTargetID)
-  const baselineKnown = explicitBaselineGiven || beforeMatchesTargetID
-  const targetBaseline = explicitBaselineGiven ? explicitBaseline : beforeMatchesTargetID ? before.effective : null
+  const { context, id, saved, before, watch, timeoutMs, pollMs, settleMs, sleep, now, identityChanged = false } = input
   return waitForReload({
     context,
     id,
@@ -238,7 +222,7 @@ export async function verifyReload(input: VerifyReloadInput): Promise<VerifyRelo
     matches: (latest, observation) =>
       latest !== null &&
       (identityChanged
-        ? renamedEntryMatches(before, saved, latest, observation, targetBaseline, baselineKnown)
+        ? renamedEntryMatches(before, saved, latest, observation)
         : savedEntryMatches(before, saved, latest, observation)),
     maskedReason: "The host reloaded the configuration, but the effective agent differs from the saved global entry.",
   })
@@ -283,40 +267,59 @@ function renamedEntryMatches(
   saved: OwnedAgentEntry,
   current: EffectiveAgent,
   observation: ReloadObservation,
-  targetBaseline: EffectiveAgent | null,
-  baselineKnown: boolean,
 ): boolean {
   if (current.description !== saved.description) return false
   const settled = observation.eventObserved && observation.settled
-  if (saved.model !== null) {
-    if (!modelRefEquals(current.model, saved.model)) return false
-  } else if (baselineKnown) {
-    if (!modelRefEquals(current.model, targetBaseline?.model ?? null)) return false
-  } else if (!settled && current.model !== null) {
-    return false
-  }
-  if (saved.system !== null) {
-    if (saved.system === "") {
-      if (current.system !== null && current.system !== "") return false
-    } else if (current.system !== saved.system) {
-      return false
-    }
-  } else if (baselineKnown) {
-    if (current.system !== (targetBaseline?.system ?? null)) return false
-  } else if (!settled && current.system !== null) {
-    return false
-  }
+  // On rename, before.effective is the target ID's pre-write baseline when that
+  // ID already existed. An absent target baseline is unknown, not an empty one.
+  const baseline = before.effective
+  const baselineKnown = baseline !== null
+  if (!renamedModelMatches(saved.model, current.model, baseline, baselineKnown, settled)) return false
+  if (!renamedSystemMatches(saved.system, current.system, baseline, baselineKnown, settled)) return false
+  return renamedPermissionsMatch(before, saved, current, baseline, baselineKnown, settled)
+}
+
+function renamedModelMatches(
+  savedModel: string | null,
+  currentModel: string | null,
+  baseline: EffectiveAgent | null,
+  baselineKnown: boolean,
+  settled: boolean,
+): boolean {
+  if (savedModel !== null) return modelRefEquals(currentModel, savedModel)
+  if (baselineKnown) return modelRefEquals(currentModel, baseline?.model ?? null)
+  return settled
+}
+
+function renamedSystemMatches(
+  savedSystem: string | null,
+  currentSystem: string | null,
+  baseline: EffectiveAgent | null,
+  baselineKnown: boolean,
+  settled: boolean,
+): boolean {
+  if (savedSystem !== null) return savedSystemMatches(savedSystem, currentSystem)
+  if (baselineKnown) return currentSystem === (baseline?.system ?? null)
+  return settled
+}
+
+function renamedPermissionsMatch(
+  before: PreWriteState,
+  saved: OwnedAgentEntry,
+  current: EffectiveAgent,
+  baseline: EffectiveAgent | null,
+  baselineKnown: boolean,
+  settled: boolean,
+): boolean {
   const savedRules = saved.permissions
   const previousOwned = before.owned?.permissions ?? []
-  const lowerRules = targetBaseline?.permissions ?? []
+  const lowerRules = baseline?.permissions ?? []
   if (savedRules.length > 0) {
-    if (!containsInOrder(current.permissions, savedRules)) return false
-    if (baselineKnown) return removedRulesAbsent(previousOwned, savedRules, current.permissions, lowerRules)
-    return settled || removedRulesAbsent(previousOwned, savedRules, current.permissions, [])
+    return ownedPermissionsMatch(previousOwned, savedRules, current.permissions, lowerRules)
   }
-  if (baselineKnown) return permissionsEqual(current.permissions, lowerRules)
-  if (settled) return true
-  return current.permissions.length === 0
+  if (!removedRulesAbsent(previousOwned, [], current.permissions, lowerRules)) return false
+  if (baselineKnown) return permissionRulesEqual(current.permissions, lowerRules)
+  return settled
 }
 
 function modelMatches(
@@ -336,13 +339,15 @@ function modelMatches(
 }
 
 function systemMatches(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
-  if (saved.system !== null) {
-    if (saved.system === "") return current.system === null || current.system === ""
-    return current.system === saved.system
-  }
+  if (saved.system !== null) return savedSystemMatches(saved.system, current.system)
   const previousOwned = before.owned?.system ?? null
   if (previousOwned !== null) return current.system !== previousOwned
   return current.system === (before.effective?.system ?? null)
+}
+
+function savedSystemMatches(savedSystem: string, currentSystem: string | null): boolean {
+  if (savedSystem === "") return currentSystem === null || currentSystem === ""
+  return currentSystem === savedSystem
 }
 
 function permissionsMatch(before: PreWriteState, saved: OwnedAgentEntry, current: EffectiveAgent): boolean {
@@ -350,19 +355,28 @@ function permissionsMatch(before: PreWriteState, saved: OwnedAgentEntry, current
   const previousOwned = before.owned?.permissions ?? []
   const lowerRulesBefore = lowerSourceRules(before)
   if (savedRules.length > 0) {
-    if (!containsInOrder(current.permissions, savedRules)) return false
-    return removedRulesAbsent(previousOwned, savedRules, current.permissions, lowerRulesBefore)
+    return ownedPermissionsMatch(previousOwned, savedRules, current.permissions, lowerRulesBefore)
   }
   if (previousOwned.length > 0) {
     return removedRulesAbsent(previousOwned, [], current.permissions, lowerRulesBefore)
   }
-  return permissionsEqual(current.permissions, before.effective?.permissions ?? [])
+  return permissionRulesEqual(current.permissions, before.effective?.permissions ?? [])
+}
+
+function ownedPermissionsMatch(
+  previousOwned: readonly PermissionRule[],
+  savedRules: readonly PermissionRule[],
+  currentRules: readonly PermissionRule[],
+  lowerRulesBefore: readonly PermissionRule[],
+): boolean {
+  if (!containsInOrder(currentRules, savedRules)) return false
+  return removedRulesAbsent(previousOwned, savedRules, currentRules, lowerRulesBefore)
 }
 
 function lowerSourceRules(before: PreWriteState): PermissionRule[] {
   const remaining = [...(before.effective?.permissions ?? [])]
   for (const rule of before.owned?.permissions ?? []) {
-    const index = remaining.findIndex((candidate) => sameRule(candidate, rule))
+    const index = remaining.findIndex((candidate) => samePermissionRule(candidate, rule))
     if (index >= 0) remaining.splice(index, 1)
   }
   return remaining
@@ -375,9 +389,9 @@ function removedRulesAbsent(
   lowerRulesBefore: readonly PermissionRule[],
 ): boolean {
   for (const rule of previousOwned) {
-    if (savedRules.some((savedRule) => sameRule(savedRule, rule))) continue
-    if (lowerRulesBefore.some((lowerRule) => sameRule(lowerRule, rule))) continue
-    if (effectiveRules.some((effectiveRule) => sameRule(effectiveRule, rule))) return false
+    if (savedRules.some((savedRule) => samePermissionRule(savedRule, rule))) continue
+    if (lowerRulesBefore.some((lowerRule) => samePermissionRule(lowerRule, rule))) continue
+    if (effectiveRules.some((effectiveRule) => samePermissionRule(effectiveRule, rule))) return false
   }
   return true
 }
@@ -391,25 +405,17 @@ function effectiveAgentsEqual(left: EffectiveAgent | null, right: EffectiveAgent
     left.system === right.system &&
     left.mode === right.mode &&
     left.hidden === right.hidden &&
-    permissionsEqual(left.permissions, right.permissions)
+    permissionRulesEqual(left.permissions, right.permissions)
   )
-}
-
-function permissionsEqual(left: readonly PermissionRule[], right: readonly PermissionRule[]): boolean {
-  return left.length === right.length && left.every((rule, index) => sameRule(rule, right[index]!))
 }
 
 function containsInOrder(haystack: readonly PermissionRule[], needles: readonly PermissionRule[]): boolean {
   let index = 0
   for (const rule of haystack) {
-    if (sameRule(rule, needles[index]!)) index++
+    if (samePermissionRule(rule, needles[index]!)) index++
     if (index === needles.length) return true
   }
   return needles.length === 0
-}
-
-function sameRule(left: PermissionRule, right: PermissionRule): boolean {
-  return left.action === right.action && left.resource === right.resource && left.effect === right.effect
 }
 
 async function readEffective(context: ReloadContext, id: string): Promise<EffectiveRead> {

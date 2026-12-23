@@ -6,6 +6,7 @@ import { readFileSync, statSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { formatFileIdentity } from "../src/file-read.ts"
 import { loadNativeHelper } from "../src/native.ts"
 
 const dirs: string[] = []
@@ -93,10 +94,12 @@ describe("native ReplaceFileW helper", () => {
     const temporary = path.join(dir, "new.tmp")
     const backup = path.join(dir, "old.bak")
 
-    expect(loaded.helper.writeTemporary(temporary, Buffer.from("new"))).toEqual({
+    const written = loaded.helper.writeTemporary(temporary, Buffer.from("new"))
+    const createdInfo = statSync(temporary, { bigint: true })
+    expect(written).toEqual({
       ok: true,
       win32Error: 0,
-      identity: `${statSync(temporary, { bigint: true }).dev}:${statSync(temporary, { bigint: true }).ino}`,
+      identity: formatFileIdentity(createdInfo.dev, createdInfo.ino),
     })
     expect(loaded.helper.replaceFile(target, temporary, backup)).toEqual({ ok: true, win32Error: 0 })
     expect(await readFile(target, "utf8")).toBe("new")

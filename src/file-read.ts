@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises"
+import { readFile, stat as statFile } from "node:fs/promises"
 import { errorMessage } from "./native.ts"
 
 export const READ_RETRY_DELAYS = [50, 100, 200, 400] as const
@@ -10,15 +10,36 @@ export class FileReadError extends Error {
   }
 }
 
-export type FileReadResult =
-  | { ok: true; bytes: Buffer }
-  | { ok: false; notFound: boolean; code: string | null; attempts: number; message: string }
+export type FileReadFailure = {
+  ok: false
+  notFound: boolean
+  code: string | null
+  attempts: number
+  message: string
+}
+
+export type FileReadResult = { ok: true; bytes: Buffer } | FileReadFailure
+
+/** File identity in `volumeSerial:fileIndex` form, matching the native helper. */
+export type FileIdentity = string
+
+export function formatFileIdentity(dev: bigint | number, ino: bigint | number): FileIdentity {
+  return `${dev}:${ino}`
+}
+
+export type FileStatInfo = {
+  dev: bigint | number
+  ino: bigint | number
+}
 
 export type FileReadOptions = {
   sleep?: (ms: number) => Promise<void>
   read?: (pathname: string) => Promise<Buffer>
+  stat?: (pathname: string) => Promise<FileStatInfo>
   delays?: readonly number[]
 }
+
+export type FileIdentityResult = { ok: true; identity: FileIdentity } | FileReadFailure
 
 export function isSharingViolationReadError(error: unknown): boolean {
   const code = readErrorCode(error)
@@ -26,14 +47,17 @@ export function isSharingViolationReadError(error: unknown): boolean {
   return /resource busy|sharing violation|lock violation/i.test(errorMessage(error))
 }
 
-export async function readFileWithRetry(pathname: string, options: FileReadOptions = {}): Promise<FileReadResult> {
-  const read = options.read ?? readFile
+async function retryReadOperation<T>(
+  pathname: string,
+  options: FileReadOptions,
+  operation: (pathname: string) => Promise<T>,
+): Promise<{ ok: true; value: T } | FileReadFailure> {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const delays = options.delays ?? READ_RETRY_DELAYS
 
   for (let attempt = 0; ; attempt++) {
     try {
-      return { ok: true, bytes: await read(pathname) }
+      return { ok: true, value: await operation(pathname) }
     } catch (error) {
       const code = readErrorCode(error)
       const retryable = isSharingViolationReadError(error)
@@ -56,13 +80,18 @@ export async function readFileWithRetry(pathname: string, options: FileReadOptio
   }
 }
 
-export async function readFileIdentity(pathname: string): Promise<string | null> {
-  try {
-    const info = await stat(pathname, { bigint: true })
-    return `${info.dev}:${info.ino}`
-  } catch {
-    return null
-  }
+export async function readFileWithRetry(pathname: string, options: FileReadOptions = {}): Promise<FileReadResult> {
+  const read = options.read ?? ((target: string) => readFile(target))
+  const result = await retryReadOperation(pathname, options, read)
+  if (!result.ok) return result
+  return { ok: true, bytes: result.value }
+}
+
+export async function readFileIdentity(pathname: string, options: FileReadOptions = {}): Promise<FileIdentityResult> {
+  const stat = options.stat ?? ((target: string) => statFile(target, { bigint: true }))
+  const result = await retryReadOperation(pathname, options, stat)
+  if (!result.ok) return result
+  return { ok: true, identity: formatFileIdentity(result.value.dev, result.value.ino) }
 }
 
 function readErrorCode(error: unknown): string | null {

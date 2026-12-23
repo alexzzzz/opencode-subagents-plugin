@@ -10,7 +10,14 @@ import {
   type ParseOptions,
 } from "jsonc-parser"
 import type { AgentProfile, PermissionEffect, PermissionRule } from "./types.ts"
-import { builtinMode, caseOnlyAgentIDMessage, findSubagentPermissionReferences, isCaseOnlyAgentIDChange } from "./identity.ts"
+import {
+  builtinMode,
+  caseOnlyAgentIDMessage,
+  findSubagentPermissionReferences,
+  isCaseOnlyAgentIDChange,
+  permissionRulesEqual,
+  samePermissionRule,
+} from "./identity.ts"
 
 export type JsonPath = (string | number)[]
 
@@ -233,16 +240,6 @@ function applyEntryFields(
 
 const PERMISSION_RULE_FIELDS = ["action", "resource", "effect"] as const
 
-function permissionRulesEqual(left: readonly PermissionRule[], right: readonly PermissionRule[]): boolean {
-  return (
-    left.length === right.length &&
-    left.every((rule, index) => {
-      const other = right[index]!
-      return rule.action === other.action && rule.resource === other.resource && rule.effect === other.effect
-    })
-  )
-}
-
 function editPermissions(
   text: string,
   entryKey: string,
@@ -270,33 +267,234 @@ function editPermissionArray(
   requested: readonly PermissionRule[],
   formatting: FormattingOptions,
 ): string {
+  const existingRules = raw.map(normalizePermissionRuleValue)
+  const matched = matchPermissionRules(existingRules, requested)
+  const matchedExisting = new Set(matched.filter((index): index is number => index !== null))
   let next = text
-  const shared = Math.min(raw.length, requested.length)
-  for (let index = 0; index < shared; index++) {
-    const current = raw[index]
+  for (let index = 0; index < requested.length; index++) {
+    const existingIndex = matched[index]
+    if (existingIndex === null) continue
+    const current = raw[existingIndex]
     const target = requested[index]!
     if (isPlainObject(current)) {
       for (const field of PERMISSION_RULE_FIELDS) {
         if (current[field] !== target[field]) {
-          next = applyModify(next, ["agents", entryKey, "permissions", index, field], target[field], formatting)
+          next = applyModify(next, ["agents", entryKey, "permissions", existingIndex, field], target[field], formatting)
         }
       }
     } else {
-      next = applyModify(next, ["agents", entryKey, "permissions", index], target, formatting)
+      next = applyModify(next, ["agents", entryKey, "permissions", existingIndex], target, formatting)
     }
   }
-  for (let index = raw.length - 1; index >= requested.length; index--) {
+  if (hasReorderOrMiddleInsertion(matched)) {
+    return rebuildPermissionArray(next, entryKey, raw, matched, requested, formatting)
+  }
+  for (let index = raw.length - 1; index >= 0; index--) {
+    if (matchedExisting.has(index)) continue
     next =
       removeArrayItemByRange(next, ["agents", entryKey, "permissions"], index) ??
       applyModify(next, ["agents", entryKey, "permissions", index], undefined, formatting)
   }
-  for (let index = raw.length; index < requested.length; index++) {
+  for (let index = 0; index < requested.length; index++) {
+    if (matched[index] !== null) continue
     const rule = requested[index]!
     next =
       appendPermissionRule(next, ["agents", entryKey, "permissions"], rule, formatting) ??
-      applyModify(next, ["agents", entryKey, "permissions", index], rule, formatting)
+      applyModify(next, ["agents", entryKey, "permissions", currentPermissionCount(next, entryKey)], rule, formatting)
   }
   return next
+}
+
+function normalizePermissionRuleValue(value: unknown): PermissionRule | null {
+  if (!isPlainObject(value)) return null
+  if (typeof value.action !== "string" || typeof value.resource !== "string") return null
+  if (value.effect !== "allow" && value.effect !== "ask" && value.effect !== "deny") return null
+  return { action: value.action, resource: value.resource, effect: value.effect }
+}
+
+function matchPermissionRules(
+  existing: readonly (PermissionRule | null)[],
+  requested: readonly PermissionRule[],
+): (number | null)[] {
+  const matched: (number | null)[] = requested.map(() => null)
+  const used = new Set<number>()
+  const take = (predicate: (rule: PermissionRule, index: number) => boolean, requestIndex: number): boolean => {
+    for (let index = 0; index < existing.length; index++) {
+      if (used.has(index)) continue
+      const rule = existing[index]
+      if (rule === null || !predicate(rule, index)) continue
+      matched[requestIndex] = index
+      used.add(index)
+      return true
+    }
+    return false
+  }
+  for (let requestIndex = 0; requestIndex < requested.length; requestIndex++) {
+    take((rule) => samePermissionRule(rule, requested[requestIndex]!), requestIndex)
+  }
+  for (let requestIndex = 0; requestIndex < requested.length; requestIndex++) {
+    if (matched[requestIndex] !== null) continue
+    const target = requested[requestIndex]!
+    take((rule) => rule.action === target.action && rule.resource === target.resource, requestIndex)
+  }
+  for (let requestIndex = 0; requestIndex < requested.length; requestIndex++) {
+    if (matched[requestIndex] !== null) continue
+    if (requestIndex < existing.length && !used.has(requestIndex)) {
+      matched[requestIndex] = requestIndex
+      used.add(requestIndex)
+    }
+  }
+  return matched
+}
+
+function hasReorderOrMiddleInsertion(matched: readonly (number | null)[]): boolean {
+  let previous = -1
+  let sawNew = false
+  for (const existingIndex of matched) {
+    if (existingIndex === null) {
+      sawNew = true
+      continue
+    }
+    if (sawNew) return true
+    if (existingIndex <= previous) return true
+    previous = existingIndex
+  }
+  return false
+}
+
+function currentPermissionCount(text: string, entryKey: string): number {
+  const permissions = getAgentEntry(parseJsoncStrict(text), entryKey)?.entry.permissions
+  return Array.isArray(permissions) ? permissions.length : 0
+}
+
+type PermissionItemLine = {
+  leading: string
+  item: string
+  between: string
+  after: string
+  eol: string
+}
+
+type PermissionLineBlocks = {
+  prefix: string
+  suffix: string
+  items: PermissionItemLine[]
+  trailingCommaStyle: boolean
+  indent: string
+  eol: string
+}
+
+function rebuildPermissionArray(
+  text: string,
+  entryKey: string,
+  raw: readonly unknown[],
+  matched: readonly (number | null)[],
+  requested: readonly PermissionRule[],
+  formatting: FormattingOptions,
+): string {
+  const arrayPath: JsonPath = ["agents", entryKey, "permissions"]
+  const root = parseTree(text, undefined, JSONC_PARSE_OPTIONS)
+  const array = root === undefined ? undefined : findNodeAtLocation(root, arrayPath)
+  if (array === undefined || array.type !== "array") {
+    return applyModify(text, arrayPath, requested, formatting)
+  }
+  const children = array.children ?? []
+  if (children.length !== raw.length) return applyModify(text, arrayPath, requested, formatting)
+  const blocks = extractPermissionLineBlocks(text, array, children)
+  if (blocks === null) return applyModify(text, arrayPath, requested, formatting)
+
+  const ordered: Array<{ item: PermissionItemLine; leading: string; itemText: string }> = []
+  for (let index = 0; index < requested.length; index++) {
+    const existingIndex = matched[index]
+    if (existingIndex !== null) {
+      const block = blocks.items[existingIndex]!
+      ordered.push({ item: block, leading: block.leading, itemText: block.item })
+    } else {
+      ordered.push({
+        item: { leading: blocks.indent, item: "", between: "", after: "", eol: blocks.eol },
+        leading: blocks.indent,
+        itemText: formatPermissionRule(requested[index]!),
+      })
+    }
+  }
+  const body = ordered
+    .map((entry, index) => {
+      const needsComma = blocks.trailingCommaStyle || index < ordered.length - 1
+      const comma = needsComma ? "," : ""
+      return `${entry.leading}${entry.itemText}${entry.item.between}${comma}${entry.item.after}${entry.item.eol}`
+    })
+    .join("")
+  return `${text.slice(0, array.offset + 1)}${blocks.prefix}${body}${blocks.suffix}${text.slice(array.offset + array.length - 1)}`
+}
+
+function extractPermissionLineBlocks(
+  text: string,
+  array: Node,
+  children: readonly Node[],
+): PermissionLineBlocks | null {
+  const openOffset = array.offset
+  const closeOffset = array.offset + array.length - 1
+  if (text[closeOffset] !== "]") return null
+  const firstLineBreak = text.indexOf("\n", openOffset)
+  if (firstLineBreak === -1) return null
+  const openLineEnd = firstLineBreak + 1
+  if (openLineEnd > closeOffset) return null
+
+  const lines: Array<{ lineStart: number; lineEnd: number; contentEnd: number; node: Node }> = []
+  let previousLineEnd = openLineEnd
+  for (const child of children) {
+    if (child.offset < openLineEnd) return null
+    const lineStart = text.lastIndexOf("\n", child.offset - 1) + 1
+    if (lineStart < previousLineEnd) return null
+    const lineBreak = text.indexOf("\n", child.offset)
+    if (lineBreak === -1) return null
+    const contentEnd = lineBreak > 0 && text[lineBreak - 1] === "\r" ? lineBreak - 1 : lineBreak
+    if (child.offset + child.length > contentEnd) return null
+    if (child.offset !== lineStart && !/^[ \t]*$/.test(text.slice(lineStart, child.offset))) return null
+    const lineEnd = lineBreak + 1
+    if (lineEnd > closeOffset) return null
+    lines.push({ lineStart, lineEnd, contentEnd, node: child })
+    previousLineEnd = lineEnd
+  }
+  if (lines.length === 0) return null
+  const closeLineStart = text.lastIndexOf("\n", closeOffset - 1) + 1
+  if (closeLineStart < previousLineEnd) return null
+  if (!/^[ \t]*$/.test(text.slice(closeLineStart, closeOffset))) return null
+
+  const first = lines[0]!
+  const indent = text.slice(first.lineStart, first.node.offset)
+  if (!/^[ \t]*$/.test(indent)) return null
+  const eol = text.slice(first.contentEnd, first.lineEnd)
+  if (eol === "") return null
+  const last = lines[lines.length - 1]!
+  const trailingCommaStyle =
+    scanTriviaRegion(text, last.node.offset + last.node.length, last.contentEnd).commas.length > 0
+
+  const items: PermissionItemLine[] = []
+  let blockStart = openLineEnd
+  for (const line of lines) {
+    const itemEnd = line.node.offset + line.node.length
+    const commas = scanTriviaRegion(text, itemEnd, line.contentEnd).commas
+    const commaOffset = commas.length > 0 ? commas[0]! : null
+    const between = commaOffset === null ? "" : text.slice(itemEnd, commaOffset)
+    const after = commaOffset === null ? text.slice(itemEnd, line.contentEnd) : text.slice(commaOffset + 1, line.contentEnd)
+    items.push({
+      leading: text.slice(blockStart, line.node.offset),
+      item: text.slice(line.node.offset, itemEnd),
+      between,
+      after,
+      eol: text.slice(line.contentEnd, line.lineEnd),
+    })
+    blockStart = line.lineEnd
+  }
+  return {
+    prefix: text.slice(openOffset + 1, openLineEnd),
+    suffix: text.slice(blockStart, closeOffset),
+    items,
+    trailingCommaStyle,
+    indent,
+    eol,
+  }
 }
 
 function appendPermissionRule(
