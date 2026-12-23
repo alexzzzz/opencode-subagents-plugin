@@ -51,7 +51,7 @@ The package has four parts:
 3. A shared RPC contract defines the request and response types used by both parts.
 4. A small native helper creates protected files exclusively and calls Windows `ReplaceFileW` for ACL-preserving replacement.
 
-The package name is `@alexzzzz/opencode-subagents-plugin`. It is installed from the private registry `https://npm.bunny-kingsnake.ts.net/` and updated with `opencode plugin update`. It is not published to a public registry in the MVP.
+The package name is `@alexzzzz/opencode-subagents-plugin`. It is installed from the private registry `https://npm.bunny-kingsnake.ts.net/` and updated with `opencode plugin update subagents.manager`. It is not published to a public registry in the MVP.
 
 ## Data model
 

@@ -16,7 +16,7 @@ opencode plugin add @alexzzzz/opencode-subagents-plugin
 
 Or keep `@alexzzzz/opencode-subagents-plugin@latest` in the `plugins` array of
 `~/.config/opencode/opencode.jsonc`. Update with
-`opencode plugin update @alexzzzz/opencode-subagents-plugin`.
+`opencode plugin update subagents.manager`.
 
 Restart OpenCode, open the command palette, and run the Subagent Manager command.
 
