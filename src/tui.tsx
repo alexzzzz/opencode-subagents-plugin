@@ -1417,7 +1417,14 @@ function Manager(props: { context: Context; busy: () => boolean; setBusy: (value
               </text>
             )}
           </Show>
-          <text fg={colors.muted} wrapMode="word">
+          <Show when={failure()?.backupPath}>
+            {(path: () => string) => (
+              <text fg={failure()?.recoveryRequired ? colors.warning : colors.muted} wrapMode="word">
+                Backup: {path()}
+              </text>
+            )}
+          </Show>
+          <text fg={failure()?.recoveryRequired ? colors.warning : colors.muted} wrapMode="word">
             {failureHint()}
           </text>
         </Show>
