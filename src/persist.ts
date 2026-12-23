@@ -1,5 +1,5 @@
 import { unlink } from "node:fs/promises"
-import { backupPathFor, cleanupStaleTemps, pruneBackups, temporaryPathFor } from "./backups.ts"
+import { backupPathFor, cleanupStaleTemps, temporaryPathFor } from "./backups.ts"
 import { readFileWithRetry, type FileReadOptions } from "./file-read.ts"
 import { sha256Bytes } from "./hash.ts"
 import { applyAgentEdit, applyAgentRemove } from "./jsonc.ts"
@@ -29,7 +29,6 @@ export type PersistOptions = {
   sleep?: (ms: number) => Promise<void>
   lockTimeoutMs?: number
   staleLockMs?: number
-  keepBackups?: number
   /** Overrides the filesystem read used for target and backup reads. */
   readFile?: (pathname: string) => Promise<Buffer>
   /** Called once only when a committed change is about to be written. */
@@ -259,7 +258,6 @@ async function persistEdit(input: PersistEditInput, options: PersistOptions): Pr
       })
       if (verified !== null) return failed(input.targetPath, "verify", verified, null, backupPath, true)
 
-      await pruneBackups(input.targetPath, options.keepBackups ?? 3, backupPath)
       return {
         status: "committed",
         path: input.targetPath,

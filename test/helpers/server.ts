@@ -131,6 +131,7 @@ export type ServerFixtureOptions = {
   onReload?: (host: FakeHost) => void | Promise<void>
   reloadTiming?: ReloadWaitOptions
   fileReadOptions?: FileReadOptions
+  keepBackups?: number
 }
 
 export type ServerFixture = {
@@ -366,6 +367,7 @@ export async function createServerFixture(options: ServerFixtureOptions = {}): P
     loadNative: async () => loadedNative,
     reloadTiming: options.reloadTiming,
     fileReadOptions: options.fileReadOptions,
+    keepBackups: options.keepBackups,
   })
   const cleanupPlugin = await plugin.setup(context as never)
   if (serverHandlers === null) throw new Error("The server plugin did not register its RPC handlers.")

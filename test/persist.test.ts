@@ -601,25 +601,44 @@ describe("save transaction", () => {
     }
   })
 
-  test("keeps exactly three plugin backups after a successful save", async () => {
+  test("returns the new backup path and leaves all existing backups for confirmed reload pruning", async () => {
     const { dir, target } = await fixture()
-    for (const name of [
+    const oldNames = [
       "opencode.jsonc.subagents-20260101T000000Z-a.bak",
       "opencode.jsonc.subagents-20260102T000000Z-b.bak",
       "opencode.jsonc.subagents-20260103T000000Z-c.bak",
-      "opencode.jsonc.subagents-20260104T000000Z-d.bak",
-    ]) {
-      writeFileSync(path.join(dir, name), "old", "utf8")
-    }
+    ]
+    for (const name of oldNames) writeFileSync(path.join(dir, name), "old", "utf8")
     const result = await persistProfile(
       { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
       options(fakeNative()),
     )
     expect(result.status).toBe("committed")
-    expect(await listBackups(target)).toHaveLength(3)
+    if (result.status !== "committed") return
+    expect(result.backupPath).not.toBeNull()
+    expect(await readFile(result.backupPath!, "utf8")).toBe(base)
+    const remaining = (await listBackups(target)).map((backup) => path.basename(backup)).sort()
+    expect(remaining).toEqual([...oldNames, path.basename(result.backupPath!)].sort())
   })
 
-  test("keeps the reported backup after a clock rollback between saves", async () => {
+  test("does not prune backups when replacement fails before replacing the target", async () => {
+    const { dir, target } = await fixture()
+    const oldNames = [
+      "opencode.jsonc.subagents-20260101T000000Z-a.bak",
+      "opencode.jsonc.subagents-20260102T000000Z-b.bak",
+      "opencode.jsonc.subagents-20260103T000000Z-c.bak",
+    ]
+    for (const name of oldNames) writeFileSync(path.join(dir, name), "old", "utf8")
+    const result = await persistProfile(
+      { targetPath: target, baseHash: sha256Text(base), profile: nextProfile, originalId: "reviewer" },
+      options(fakeNative({ writeError: 5 })),
+    )
+    expect(result.status).toBe("failed")
+    const remaining = (await listBackups(target)).map((backup) => path.basename(backup)).sort()
+    expect(remaining).toEqual([...oldNames].sort())
+  })
+
+  test("returns the reported backup after a clock rollback between saves without pruning", async () => {
     const { dir, target } = await fixture()
     const first = await persistProfile(
       { targetPath: target, baseHash: sha256Text(base), profile: { ...nextProfile, description: "First" }, originalId: "reviewer" },
@@ -648,8 +667,9 @@ describe("save transaction", () => {
     expect(existsSync(second.backupPath!)).toBe(true)
     expect(await readFile(second.backupPath!, "utf8")).toContain('"description": "First"')
     const remaining = (await listBackups(target)).map((backup) => path.basename(backup))
-    expect(remaining).toHaveLength(3)
+    expect(remaining).toHaveLength(4)
     expect(remaining).toContain("opencode.jsonc.subagents-20200101T000000Z-rolled.bak")
+    expect(remaining).toContain(path.basename(first.backupPath!))
   })
 
   test("round-trips commented permissions across description and single-rule saves on disk", async () => {
