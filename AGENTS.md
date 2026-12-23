@@ -14,7 +14,7 @@ SSH to the registry host. To publish manually instead, run `bun run publish:regi
 the bumped manifest, and push with `git push --no-verify`.
 
 Every change to the plugin is published and installed. After pushing `main`, run
-`opencode plugin update subagents.manager` and `opencode plugin check`;
+`opencode plugin update @alexzzzz/opencode-subagents-plugin@latest` and `opencode plugin check`;
 the host loads the published package from the registry, never a local copy. A change that is
 not published and updated is not done.
 
