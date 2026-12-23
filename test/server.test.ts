@@ -3255,3 +3255,275 @@ describe("server backup retention after reload confirmation", () => {
     }
   })
 })
+
+describe("server rename identity verification", () => {
+  const promptRule: PermissionRule = { action: "read", resource: "*", effect: "allow" }
+  const ownedRule: PermissionRule = { action: "edit", resource: "*", effect: "ask" }
+
+  test("confirms renaming a built-in override without an owned prompt to a custom ID when the new effective agent has no prompt", async () => {
+    const text =
+      JSON.stringify(
+        {
+          agents: {
+            build: { description: "Old build override", mode: "primary", steps: 5 },
+          },
+        },
+        null,
+        2,
+      ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        {
+          id: "build",
+          description: "Bundled build",
+          mode: "primary",
+          system: "Build prompt",
+          model: { providerID: "anthropic", id: "claude" },
+          permissions: [promptRule],
+        },
+      ],
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "reviewer",
+      originalId: "build",
+      description: "Renamed build",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.masked).toBe(false)
+    expect(result.effective?.id).toBe("reviewer")
+    expect(result.effective?.system).toBeNull()
+    expect(result.effective?.model).toBeNull()
+    expect(result.effective?.permissions).toEqual([])
+    expect(f.host.reloadCalls).toBe(1)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("confirms renaming a custom agent to a built-in ID without a false masked result from inherited fields", async () => {
+    const text =
+      JSON.stringify(
+        {
+          agents: {
+            reviewer: { description: "Old reviewer", mode: "subagent", steps: 3 },
+          },
+        },
+        null,
+        2,
+      ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        {
+          id: "general",
+          description: "General",
+          mode: "subagent",
+          system: "General prompt",
+          model: { providerID: "anthropic", id: "claude" },
+          permissions: [promptRule],
+        },
+      ],
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "general",
+      originalId: "reviewer",
+      description: "Overrides general",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("saved")
+    if (result.status !== "saved") return
+    expect(result.masked).toBe(false)
+    expect(result.effective?.id).toBe("general")
+    expect(result.effective?.system).toBe("General prompt")
+    expect(result.effective?.model).toBe("anthropic/claude")
+    expect(result.effective?.permissions).toEqual([promptRule])
+    const config = readConfigObject(f.jsoncPath) as {
+      agents: Record<string, Record<string, unknown>>
+    }
+    expect(config.agents.reviewer).toBeUndefined()
+    expect(config.agents.general?.description).toBe("Overrides general")
+    expect(config.agents.general?.mode).toBe("subagent")
+    expect(config.agents.general?.steps).toBe(3)
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("keeps a rename unconfirmed when the host reload never applies it", async () => {
+    const text =
+      JSON.stringify(
+        {
+          agents: {
+            reviewer: { description: "Old reviewer", mode: "subagent" },
+          },
+        },
+        null,
+        2,
+      ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        {
+          id: "general",
+          description: "General",
+          mode: "subagent",
+          system: "General prompt",
+          model: null,
+          permissions: [promptRule],
+        },
+      ],
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const result = await f.handlers.save({
+      id: "general",
+      originalId: "reviewer",
+      description: "Overrides general",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+
+    expect(result.status).toBe("reload-unconfirmed")
+    if (result.status !== "reload-unconfirmed") return
+    expect(result.message).toContain("did not confirm")
+    expect(result.recheck.identityChanged).toBe(true)
+    if (result.recheck.kind !== "save") return
+    expect(result.recheck.before.effective?.id).toBe("general")
+    expect(result.recheck.before.effective?.system).toBe("General prompt")
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("rechecks an unconfirmed rename against the new identity baseline", async () => {
+    const text =
+      JSON.stringify(
+        {
+          agents: {
+            reviewer: { description: "Old reviewer", mode: "subagent" },
+          },
+        },
+        null,
+        2,
+      ) + "\n"
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      agents: [
+        {
+          id: "general",
+          description: "General",
+          mode: "subagent",
+          system: "General prompt",
+          model: { providerID: "anthropic", id: "claude" },
+          permissions: [promptRule],
+        },
+      ],
+      onReload: () => {},
+      reloadTiming: fastReloadTiming(),
+    })
+    const saved = await f.handlers.save({
+      id: "general",
+      originalId: "reviewer",
+      description: "Overrides general",
+      model: null,
+      system: "",
+      permissions: [],
+      targetPath: f.jsoncPath,
+      baseHash: sha256Text(text),
+    })
+    expect(saved.status).toBe("reload-unconfirmed")
+
+    f.host.setAgent({
+      id: "general",
+      description: "Overrides general",
+      mode: "subagent",
+      hidden: false,
+      system: "General prompt",
+      model: { providerID: "anthropic", id: "claude" },
+      permissions: [promptRule],
+    })
+    const confirmed = await f.handlers.recheck({ agentId: "general" })
+    expect(confirmed.status).toBe("saved")
+    if (confirmed.status !== "saved") return
+    expect(confirmed.masked).toBe(false)
+    expect(confirmed.warning).toBeNull()
+    expect(confirmed.effective?.description).toBe("Overrides general")
+    expect(confirmed.effective?.system).toBe("General prompt")
+    expect(confirmed.effective?.model).toBe("anthropic/claude")
+    expect(confirmed.effective?.permissions).toEqual([promptRule])
+    expect(f.host.activeEventSubscriptions()).toBe(0)
+  })
+
+  test("verifies owned fields after rename and reports unconfirmed when an owned value is missing", async () => {
+    const text =
+      JSON.stringify(
+        {
+          agents: {
+            reviewer: { description: "Old reviewer", mode: "subagent" },
+          },
+        },
+        null,
+        2,
+      ) + "\n"
+    const models = [{ id: "claude", providerID: "anthropic" }]
+    const ownedSave = {
+      id: "writer",
+      originalId: "reviewer",
+      description: "Owned rename",
+      model: "anthropic/claude",
+      system: "Owned prompt",
+      permissions: [ownedRule],
+      targetPath: "",
+      baseHash: sha256Text(text),
+    }
+
+    const applied = await fixture({
+      files: { "opencode.jsonc": text },
+      models,
+      reloadTiming: fastReloadTiming(),
+    })
+    const saved = await applied.handlers.save({ ...ownedSave, targetPath: applied.jsoncPath })
+    expect(saved.status).toBe("saved")
+    if (saved.status !== "saved") return
+    expect(saved.masked).toBe(false)
+    expect(saved.effective?.id).toBe("writer")
+    expect(saved.effective?.description).toBe("Owned rename")
+    expect(saved.effective?.model).toBe("anthropic/claude")
+    expect(saved.effective?.system).toBe("Owned prompt")
+    expect(saved.effective?.permissions).toEqual([ownedRule])
+
+    const stale = await fixture({
+      files: { "opencode.jsonc": text },
+      models,
+      onReload: (host) =>
+        host.setAgent({
+          id: "writer",
+          description: "Owned rename",
+          mode: "subagent",
+          hidden: false,
+          model: { providerID: "anthropic", id: "claude" },
+          system: null,
+          permissions: [ownedRule],
+        }),
+      reloadTiming: fastReloadTiming(),
+    })
+    const unconfirmed = await stale.handlers.save({ ...ownedSave, targetPath: stale.jsoncPath })
+    expect(unconfirmed.status).toBe("reload-unconfirmed")
+    if (unconfirmed.status === "reload-unconfirmed") {
+      expect(unconfirmed.message).toContain("did not confirm")
+    }
+    expect(stale.host.activeEventSubscriptions()).toBe(0)
+  })
+})

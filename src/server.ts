@@ -239,7 +239,8 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
         context,
         id: profile.id,
         saved,
-        before: prepared.before,
+        before: prepared.verificationBefore,
+        identityChanged: prepared.identityChanged,
         watch,
         ...state.reloadTiming,
       }),
@@ -247,7 +248,8 @@ async function saveProfile(ctx: ServerContext, state: ManagerState, input: SaveI
       kind: "save",
       agentId: profile.id,
       saved,
-      before: prepared.before,
+      before: prepared.verificationBefore,
+      ...(prepared.identityChanged ? { identityChanged: true } : {}),
       path: persisted.path,
       hash: persisted.hash,
       backupPath: persisted.backupPath,
@@ -374,6 +376,7 @@ async function recheckReload(ctx: ServerContext, state: ManagerState, input: Rec
             id: descriptor.agentId,
             saved: descriptor.saved,
             before: descriptor.before,
+            identityChanged: descriptor.identityChanged,
             watch,
             ...state.reloadTiming,
           })
@@ -514,6 +517,8 @@ type PreparedEdit =
       persistOriginalId: string | null
       agent: AgentState | null
       before: PreWriteState
+      verificationBefore: PreWriteState
+      identityChanged: boolean
     }
   | { status: "not-ready"; result: SaveResult }
 
@@ -620,16 +625,29 @@ async function prepareEdit(
   }
 
   const originalId = ownedAgentID(existing)
+  const identityChanged =
+    existing !== null && existing.id.toLowerCase() !== input.profile.id.toLowerCase()
+  const before: PreWriteState = {
+    effective: existing?.effective ?? null,
+    owned: originalId === null ? null : preWriteOwnedEntry(sources.documents, originalId),
+  }
+  // A rename moves ownership to the new Agent ID. Its inherited fields belong
+  // to that ID's pre-write baseline, not to the old ID's effective agent.
+  const targetBaseline = identityChanged
+    ? snapshot.agents.find((candidate) => candidate.id.toLowerCase() === input.profile.id.toLowerCase())?.effective ?? null
+    : null
+  const verificationBefore: PreWriteState = identityChanged
+    ? { effective: targetBaseline, owned: before.owned }
+    : before
   return {
     status: "ready",
     targetPath: input.targetPath,
     baseHash: input.baseHash,
     persistOriginalId: originalId,
     agent: existing,
-    before: {
-      effective: existing?.effective ?? null,
-      owned: originalId === null ? null : preWriteOwnedEntry(sources.documents, originalId),
-    },
+    before,
+    verificationBefore,
+    identityChanged,
   }
 }
 
