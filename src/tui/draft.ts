@@ -1,4 +1,11 @@
-import { existingAgentIDs, isBuiltinAgentID, ownedAgentID, validateProfile, type ValidationIssue } from "../identity.ts"
+import {
+  existingAgentIDs,
+  isBuiltinAgentID,
+  ownedAgentID,
+  permissionRulesEqual,
+  validateProfile,
+  type ValidationIssue,
+} from "../identity.ts"
 import type { AgentState, SnapshotOutput, SourceRef } from "../rpc.ts"
 import type { AgentProfile, PermissionRule } from "../types.ts"
 
@@ -69,11 +76,7 @@ export function draftEquals(left: Draft, right: Draft): boolean {
   if (left.description !== right.description) return false
   if (left.model !== right.model) return false
   if (left.system !== right.system) return false
-  if (left.permissions.length !== right.permissions.length) return false
-  return left.permissions.every((rule, index) => {
-    const other = right.permissions[index]
-    return other !== undefined && rule.action === other.action && rule.resource === other.resource && rule.effect === other.effect
-  })
+  return permissionRulesEqual(left.permissions, right.permissions)
 }
 
 export function readOnlyReason(snapshot: SnapshotOutput, agent: AgentState | null): string | null {

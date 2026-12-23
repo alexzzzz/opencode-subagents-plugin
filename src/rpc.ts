@@ -43,7 +43,6 @@ const recheckDescriptorFields = {
   path: z.string().min(1),
   hash: z.string().min(1),
   backupPath: z.string().nullable(),
-  identityChanged: z.boolean().optional(),
 }
 
 export const RecheckDescriptorSchema = z.discriminatedUnion("kind", [
@@ -52,6 +51,7 @@ export const RecheckDescriptorSchema = z.discriminatedUnion("kind", [
     kind: z.literal("save"),
     saved: OwnedAgentEntrySchema,
     removed: z.literal(false),
+    identityChanged: z.boolean().optional(),
   }),
   z.object({
     ...recheckDescriptorFields,

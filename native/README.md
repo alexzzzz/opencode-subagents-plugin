@@ -12,12 +12,11 @@ sameDacl(first, second) -> { ok, matches, win32Error }
 `REPLACEFILE_IGNORE_ACL_ERRORS` or `REPLACEFILE_IGNORE_MERGE_ERRORS`.
 `writeTemporary` creates the file with `CREATE_NEW`, applies a protected DACL
 for System, Administrators, and the file owner, writes every byte, calls
-`FlushFileBuffers`, and closes the handle. On success it reports the created
-file's identity (`volumeSerial:fileIndex`) captured from the open handle before
-closing. If creation fails, for example
-because the path already exists, the existing path is left untouched. If a
-write, flush, or close fails after creation, only the file created by that call
-is deleted.
+`FlushFileBuffers`, captures the created file's identity
+(`volumeSerial:fileIndex`) from the open handle, and closes the handle. If
+creation, writing, flushing, identity capture, or closing fails, the call
+deletes only the file created by that call and returns the exact Win32 error
+code. An existing path is left untouched.
 
 The plugin uses `writeTemporary` for existing targets' same-directory temporary
 files, for a unique protected probe file that is immediately removed when

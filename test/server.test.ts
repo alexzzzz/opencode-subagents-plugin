@@ -194,7 +194,11 @@ describe("server save orchestration", () => {
   },
 }
 `
-    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      emitReloadEvent: true,
+      reloadTiming: fastReloadTiming(),
+    })
     const result = await f.handlers.save({
       id: "reviewer",
       originalId: "build",
@@ -273,7 +277,11 @@ describe("server save orchestration", () => {
   },
 }
 `
-    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      emitReloadEvent: true,
+      reloadTiming: fastReloadTiming(),
+    })
     const result = await f.handlers.save({
       id: "critic",
       originalId: "MyAgent",
@@ -309,7 +317,11 @@ describe("server save orchestration", () => {
         null,
         2,
       ) + "\n"
-      const f = await fixture({ files: { "opencode.jsonc": text } })
+      const f = await fixture({
+        files: { "opencode.jsonc": text },
+        emitReloadEvent: true,
+        reloadTiming: fastReloadTiming(),
+      })
       const result = await f.handlers.save({
         id: to,
         originalId: from,
@@ -1119,7 +1131,11 @@ describe("server rename references", () => {
   },
 }
 `
-    const f = await fixture({ files: { "opencode.jsonc": text } })
+    const f = await fixture({
+      files: { "opencode.jsonc": text },
+      emitReloadEvent: true,
+      reloadTiming: fastReloadTiming(),
+    })
     const result = await f.handlers.save({
       id: "critic",
       originalId: "reviewer",
@@ -3283,6 +3299,7 @@ describe("server rename identity verification", () => {
           permissions: [promptRule],
         },
       ],
+      emitReloadEvent: true,
       reloadTiming: fastReloadTiming(),
     })
     const result = await f.handlers.save({
@@ -3400,8 +3417,8 @@ describe("server rename identity verification", () => {
     expect(result.status).toBe("reload-unconfirmed")
     if (result.status !== "reload-unconfirmed") return
     expect(result.message).toContain("did not confirm")
-    expect(result.recheck.identityChanged).toBe(true)
     if (result.recheck.kind !== "save") return
+    expect(result.recheck.identityChanged).toBe(true)
     expect(result.recheck.before.effective?.id).toBe("general")
     expect(result.recheck.before.effective?.system).toBe("General prompt")
     expect(f.host.activeEventSubscriptions()).toBe(0)

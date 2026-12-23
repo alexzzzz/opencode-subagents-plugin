@@ -27,7 +27,7 @@ Restart OpenCode, open the command palette, and run the Subagent Manager command
 - Creates `opencode.jsonc` for a new profile or a built-in override when no global source defines the profile ID, including when only `opencode.json` exists, using the native helper's exclusive protected creation so a target that appears first is a conflict and keeps its content untouched.
 - Resets a built-in override, or deletes a custom entry after typing its ID. A custom agent that exists only in project or system sources has no global source to edit or delete and is shown read-only.
 - Shows a read-only effective preview that is explicitly an approximation.
-- Publishes an existing file through a same-directory temporary file and `ReplaceFileW`, keeps the last three backups, and verifies content hashes, the DACL, and the host reload. New files are created exclusively with a protected DACL, written and flushed, verified by hash, and never published with a plain filesystem rename.
+- Publishes an existing file through a same-directory temporary file and `ReplaceFileW`, verifies content hashes, the DACL, and the host reload, and prunes backups to the last three only after reload is confirmed, keeping every backup while confirmation is pending and protecting the current backup during pruning. New files are created exclusively with a protected DACL, written and flushed, verified by hash, and never published with a plain filesystem rename; a failed verification keeps the file and reports recovery required.
 
 ## Read-only cases
 
@@ -43,7 +43,7 @@ The reason and the target path are shown in the dialog.
 
 ## Native helper
 
-`native/replace-file.win32-x64.node` is an unsigned private build from `native/replace_file.cc`. Its SHA-256 is recorded in `native/replace-file.win32-x64.sha256` and verified at load time. The addon exposes only `writeTemporary`, `replaceFile`, and `sameDacl`. `writeTemporary` creates a file exclusively with a protected DACL, writes and flushes the content, and removes only its own failed output; the plugin uses it directly to create a missing configuration target and for the same-directory temporary file of an existing target. `replaceFile` calls `ReplaceFileW` with `dwReplaceFlags = 0`. Every operation returns exact Win32 error codes, and the plugin never publishes a configuration with a plain filesystem rename.
+`native/replace-file.win32-x64.node` is an unsigned private build from `native/replace_file.cc`. Its SHA-256 is recorded in `native/replace-file.win32-x64.sha256` and verified at load time. The addon exposes only `writeTemporary`, `replaceFile`, and `sameDacl`. `writeTemporary` creates a file exclusively with a protected DACL, writes and flushes the content, reports the created file's identity, and treats identity capture failure as a failed creation; the plugin uses it directly to create a missing configuration target and for the same-directory temporary file of an existing target. `replaceFile` calls `ReplaceFileW` with `dwReplaceFlags = 0`. Every operation returns exact Win32 error codes, and the plugin never publishes a configuration with a plain filesystem rename.
 
 Rebuild it with `bun run build:native`. The build needs Visual Studio C++ tools, Python, and `node-gyp`.
 

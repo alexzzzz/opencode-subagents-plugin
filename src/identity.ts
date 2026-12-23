@@ -156,6 +156,14 @@ export function permissionKey(rule: PermissionRule): string {
   return `${rule.action}\u0000${rule.resource}\u0000${rule.effect}`
 }
 
+export function samePermissionRule(left: PermissionRule, right: PermissionRule): boolean {
+  return left.action === right.action && left.resource === right.resource && left.effect === right.effect
+}
+
+export function permissionRulesEqual(left: readonly PermissionRule[], right: readonly PermissionRule[]): boolean {
+  return left.length === right.length && left.every((rule, index) => samePermissionRule(rule, right[index]!))
+}
+
 export type ParsedModelRef =
   | { ok: true; providerID: string; modelID: string; variant?: string; value: string }
   | { ok: false; message: string }

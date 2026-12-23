@@ -4,6 +4,7 @@ import { mkdtemp as mkdtempAsync, readdir, readFile, rm as rmAsync, utimes, writ
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { backupPathFor, listBackups } from "../src/backups.ts"
+import { formatFileIdentity } from "../src/file-read.ts"
 import { sha256Text } from "../src/hash.ts"
 import { acquireLock, lockPathFor } from "../src/lock.ts"
 import { persistProfile, persistRemove, type PersistOptions } from "../src/persist.ts"
@@ -92,7 +93,7 @@ function fakeNative(options: FakeOptions = {}): FakeNative {
 
 function identityFor(pathname: string): string {
   const info = statSync(pathname, { bigint: true })
-  return `${info.dev}:${info.ino}`
+  return formatFileIdentity(info.dev, info.ino)
 }
 
 const dirs: string[] = []
@@ -617,7 +618,43 @@ describe("save transaction", () => {
     expect((await readdir(dir)).sort()).toEqual(["keep.txt", "opencode.jsonc"])
   })
 
-  test("removes the created file when its hash differs from the written content", async () => {
+  test("keeps an in-place external overwrite made before verification and reports recovery required", async () => {
+    const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-inplace-verify-"))
+    dirs.push(dir)
+    const target = path.join(dir, "opencode.jsonc")
+    const unrelated = path.join(dir, "keep.txt")
+    await writeFile(unrelated, "keep me", "utf8")
+    const external = '{"external":true}\n'
+    const native = fakeNative()
+    let targetReads = 0
+    const result = await persistProfile(
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null },
+      options(native, {
+        readFile: async (pathname) => {
+          if (pathname === target) {
+            targetReads++
+            if (targetReads === 3) {
+              // Overwrite the created file in place: its dev:ino identity stays the same.
+              writeFileSync(target, external, "utf8")
+            }
+          }
+          return readFile(pathname)
+        },
+      }),
+    )
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("verify")
+    expect(result.recoveryRequired).toBe(true)
+    expect(result.backupPath).toBeNull()
+    expect(result.message).not.toContain("left unchanged")
+    expect(result.message).toContain("recovery is required")
+    expect(await readFile(target, "utf8")).toBe(external)
+    expect(await readFile(unrelated, "utf8")).toBe("keep me")
+    expect((await readdir(dir)).sort()).toEqual(["keep.txt", "opencode.jsonc"])
+  })
+
+  test("keeps the new configuration when its hash differs from the written content", async () => {
     const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-verify-"))
     dirs.push(dir)
     const target = path.join(dir, "opencode.jsonc")
@@ -632,10 +669,36 @@ describe("save transaction", () => {
     if (result.status !== "failed") return
     expect(result.stage).toBe("verify")
     expect(result.recoveryRequired).toBe(true)
-    expect(result.message).toBe("The new configuration hash does not match the written content.")
-    expect(existsSync(target)).toBe(false)
+    expect(result.message).toBe("The new configuration hash does not match the written content. The file was kept; recovery is required.")
+    expect(await readFile(target, "utf8")).toBe("{}")
     expect(await readFile(unrelated, "utf8")).toBe("keep me")
-    expect(await readdir(dir)).toEqual(["keep.txt"])
+    expect((await readdir(dir)).sort()).toEqual(["keep.txt", "opencode.jsonc"])
+  })
+
+  test("retries identity reads after creation and returns a structured read failure when unreadable", async () => {
+    const dir = await mkdtempAsync(path.join(tmpdir(), "subagents-persist-identity-read-"))
+    dirs.push(dir)
+    const target = path.join(dir, "opencode.jsonc")
+    const native = fakeNative({ writeContent: "{}" })
+    const result = await persistProfile(
+      { targetPath: target, baseHash: null, profile: nextProfile, originalId: null },
+      options(native, {
+        statFile: async () => {
+          const error = new Error("EBUSY: resource busy or locked") as NodeJS.ErrnoException
+          error.code = "EBUSY"
+          throw error
+        },
+      }),
+    )
+    expect(result.status).toBe("failed")
+    if (result.status !== "failed") return
+    expect(result.stage).toBe("read")
+    expect(result.win32Error).toBeNull()
+    expect(result.recoveryRequired).toBe(true)
+    expect(result.message).toContain("EBUSY")
+    expect(result.message).toContain("5 attempts")
+    expect(native.delays).toEqual([50, 100, 200, 400])
+    expect(await readFile(target, "utf8")).toBe("{}")
   })
 
   test("becomes read-only without the native helper", async () => {

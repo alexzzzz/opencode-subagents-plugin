@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { parseModelRef } from "../../src/identity.ts"
 import { isPlainObject, normalizePermissionRules, parseJsoncStrict } from "../../src/jsonc.ts"
-import type { FileReadOptions } from "../../src/file-read.ts"
+import { formatFileIdentity, type FileReadOptions } from "../../src/file-read.ts"
 import type { LoadedNative, NativeHelper } from "../../src/native.ts"
 import type { ReloadWaitOptions } from "../../src/reload.ts"
 import type {
@@ -98,7 +98,7 @@ export function createFakeNativeHelper(options: FakeNativeOptions = {}): FakeNat
         throw error
       }
       const info = statSync(pathname, { bigint: true })
-      return { ok: true, win32Error: 0, identity: `${info.dev}:${info.ino}` }
+      return { ok: true, win32Error: 0, identity: formatFileIdentity(info.dev, info.ino) }
     },
     replaceFile(target, temporary, backup) {
       fake.attempts++
